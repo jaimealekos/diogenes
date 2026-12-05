@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(__file__).resolve().parent
 SIZE = (1600, 960)
 SETTLE_S = 2.0          # tiempo para que la ventana termine de pintar
-VISUAL_S = 300.0        # espera máxima del bloque de búsqueda visual (la primera vez carga el modelo)
+VISUAL_S = 900.0        # espera máxima del bloque de búsqueda visual (arrancar CLIP desde la unidad de red tarda ~7 min)
 
 
 def main(demo: Path, data: Path) -> None:
@@ -89,7 +89,9 @@ def shoot() -> None:
 
     # 2. búsqueda única: «perro» no está en ningún nombre; lo encuentra la búsqueda visual
     lib.run_query("perro")
-    pump(VISUAL_S, until=lambda: "buscando" not in lib.res_lab.text())
+    pump(VISUAL_S, until=lambda: lib.model.rowCount() > 0)
+    if not lib.model.rowCount():
+        raise RuntimeError("La búsqueda visual no devolvió nada a tiempo")
     save("busqueda")
 
     # 3. transcripción: lo que se dice en los vídeos
