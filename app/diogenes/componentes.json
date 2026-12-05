@@ -1,0 +1,33 @@
+{
+  "_doc": "Componentes grandes que Diogenes descarga solo la primera vez (core/componentes.py). Las URL se resuelven en cada descarga.",
+  "user_agent": "Diogenes/0.1",
+  "ffmpeg": {
+    "label": "ffmpeg (miniaturas y datos técnicos)",
+    "github": [
+      {"repo": "FFmpeg-Builds/FFmpeg-Builds", "tag": "latest", "asset": "^ffmpeg-n(\\d+)\\.(\\d+)-latest-win64-lgpl-\\d+\\.\\d+\\.zip$"},
+      {"repo": "BtbN/FFmpeg-Builds", "tag": "latest", "asset": "^ffmpeg-n(\\d+)\\.(\\d+)-latest-win64-lgpl-\\d+\\.\\d+\\.zip$"}
+    ],
+    "direct": [
+      {"url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+       "sha256_url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"}
+    ]
+  },
+  "ia": {
+    "label": "librerías de transcripción y búsqueda visual",
+    "requirements_gpu": "requirements/ia-gpu.txt",
+    "requirements_cpu": "requirements/ia-cpu.txt",
+    "constraints": "requirements/constraints.txt"
+  },
+  "models": {
+    "whisper": {"label": "modelo de Whisper large-v3", "repo": "Systran/faster-whisper-large-v3", "revision": "main",
+                "dir": "models/whisper", "ignore": ["*.onnx", "*.h5", "*.msgpack", "*.ot", "onnx/*", "openvino/*", "*.tflite", ".gitattributes", "README.md"],
+                "required": ["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"]},
+    "clip-image": {"label": "modelo CLIP de imágenes", "repo": "sentence-transformers/clip-ViT-B-32", "revision": "main",
+                   "dir": "models/clip-image", "ignore": ["*.onnx", "*.h5", "*.msgpack", "*.ot", "onnx/*", "openvino/*", "*.tflite", "pytorch_model.bin", "*/pytorch_model.bin", ".gitattributes", "README.md"],
+                   "required": ["modules.json", "config_sentence_transformers.json", "0_CLIPModel/config.json", "0_CLIPModel/model.safetensors"]},
+    "clip-text": {"label": "modelo CLIP de textos (multilingüe)", "repo": "sentence-transformers/clip-ViT-B-32-multilingual-v1", "revision": "main",
+                  "dir": "models/clip-text", "ignore": ["*.onnx", "*.h5", "*.msgpack", "*.ot", "onnx/*", "openvino/*", "*.tflite", "pytorch_model.bin", "*/pytorch_model.bin", ".gitattributes", "README.md"],
+                  "required": ["modules.json", "config.json", "model.safetensors", "tokenizer.json"]}
+  },
+  "hf_endpoints": ["https://huggingface.co", "https://hf-mirror.com"]
+}

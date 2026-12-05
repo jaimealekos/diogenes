@@ -1,0 +1,126 @@
+{
+  "name": "Libro de vidas",
+  "author": "Diogenes",
+  "description": "Libro abierto: lámina de grabado como frontispicio, tinta sepia sobre papel, Palatino.",
+  "fonts": {
+    "mono": [
+      "Palatino Linotype",
+      "Book Antiqua",
+      "Georgia"
+    ],
+    "prompt": [
+      "Cascadia Mono Light",
+      "Cascadia Mono",
+      "Consolas"
+    ],
+    "size": 10
+  },
+  "colors": {
+    "bg": "#f3ecdc",
+    "bg2": "#ece3cf",
+    "bg3": "#e3d8bf",
+    "panel": "#efe7d5",
+    "fg": "#2a2117",
+    "fg_strong": "#140f09",
+    "dim": "#7d705c",
+    "dd": "#cbbd9c",
+    "accent": "#9a2b1b",
+    "accent2": "#a3681d",
+    "danger": "#9a2b1b",
+    "info": "#3f5a6b",
+    "border": "#cbbd9c",
+    "sel": "#e6dac0",
+    "hover": "#ebe2cd",
+    "thumb_bg": "#e3d8bf",
+    "heat0": "#e8dfca",
+    "heat1": "#d6c3a0",
+    "heat2": "#b8946a",
+    "heat3": "#8a5a32",
+    "heat4": "#9a2b1b",
+    "lamp": "#c9781e"
+  },
+  "ascii": {
+    "drive": "┌────────────────┐\n│ ▄▄▄▄▄▄▄▄▄   ◉  │\n└────────────────┘"
+  },
+  "messages": {
+    "scan_done": "Escaneo terminado.",
+    "disk_known": "{name} conectado (última vez hace {days} días).",
+    "disk_known_today": "{name} conectado.",
+    "disk_new": "Disco nuevo en {letter} ({label}). Puedes añadirlo al catálogo.",
+    "searching_usb": "Buscando discos conectados…",
+    "no_results": "Sin resultados."
+  },
+  "plates": {
+    "_doc": "Láminas del guion (web/laminas/js/laminas.js). clave -> fichero en laminas/, número y título.",
+    "sol": [
+      "L01",
+      "I",
+      "Al sol"
+    ],
+    "dormido": [
+      "L02",
+      "II",
+      "Dormido en el tonel"
+    ],
+    "farol": [
+      "L03",
+      "III",
+      "Con el farol a pleno día"
+    ],
+    "recien": [
+      "L04",
+      "IV",
+      "El farol ante un recién llegado"
+    ],
+    "perro": [
+      "L05",
+      "V",
+      "Su perro vuelve"
+    ],
+    "columnas": [
+      "L06",
+      "VI",
+      "Cuenta las columnas del pórtico"
+    ],
+    "tablillas": [
+      "L07",
+      "VII",
+      "Ordena las tablillas"
+    ],
+    "leccion": [
+      "L08",
+      "VIII",
+      "Interrumpe la lección"
+    ],
+    "muchacho": [
+      "L09",
+      "IX",
+      "El muchacho que bebe con las manos"
+    ],
+    "estatua": [
+      "L10",
+      "X",
+      "Pide limosna a una estatua"
+    ],
+    "alejandro": [
+      "L11",
+      "XI",
+      "Apártate, que me tapas el sol"
+    ],
+    "camino": [
+      "L12",
+      "XII",
+      "Espera en el camino"
+    ],
+    "alforja": [
+      "L13",
+      "XIII",
+      "Guarda sus pocas cosas"
+    ],
+    "reloj": [
+      "L14",
+      "XIV",
+      "Junto al reloj de sol"
+    ]
+  }
+}

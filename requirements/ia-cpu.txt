@@ -1,0 +1,5 @@
+# Transcripción (Whisper) y búsqueda visual (CLIP) sin tarjeta NVIDIA (solo procesador). Lo instala el propio programa.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.6.0+cpu
+faster-whisper==1.2.1
+sentence-transformers==6.3.0

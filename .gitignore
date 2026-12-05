@@ -1,0 +1,10 @@
+# Componentes grandes que el programa descarga solo al arrancar
+runtime/
+bin/
+models/
+# Datos del usuario (catálogo, ajustes, miniaturas)
+data/
+# Compilados
+Diogenes.exe
+__pycache__/
+*.pyc

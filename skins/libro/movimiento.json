@@ -1,0 +1,73 @@
+{
+  "_doc": "Movimiento sutil de cada lámina (app/diogenes/gui/movimiento.py). Coordenadas en píxeles de la lámina a 744×1116; gain = intensidad propia (1 = 100 %). Tipos y parámetros: sway(box, amp, speed, anchor, seed) viento; breathe(box, center, radius, period, amp) respiración; flame(box, center, floor, halo, glow) llama del farol; stars(box, exclude) estrellas; ripples(box, center, squash) ondas; drops(box, x_from, x_to, y_from, y_to) gotas; motes(box, n, alpha, size) motas de polvo; birds(box, every, behind, sky, lum) pájaros; sun(box, center) sol que late; gnomon(box, center, rx, ry, painted) sombra con la hora real; clouds(box, n, speed, alpha) sombras de nube.",
+  "L01": [
+    {"type": "sway", "name": "hojas", "box": [300, 0, 744, 160], "amp": 1.4, "speed": 0.6, "anchor": null, "seed": 1},
+    {"type": "breathe", "name": "respiración", "gain": 2.5, "box": [330, 440, 560, 680], "center": [440, 560], "radius": [110, 80], "period": 5.4, "amp": 2.0},
+    {"type": "breathe", "name": "perro", "gain": 2.5, "box": [370, 810, 700, 1010], "center": [540, 885], "radius": [130, 55], "period": 3.6, "amp": 2.2}
+  ],
+  "L02": [
+    {"type": "stars", "name": "estrellas", "box": [0, 0, 744, 370], "exclude": [[0, 20, 360, 460], [548, 30, 660, 150], [520, 270, 744, 400]]},
+    {"type": "sway", "name": "cipreses", "gain": 2.5, "box": [686, 262, 744, 392], "amp": 1.4, "speed": 0.8, "anchor": 392, "seed": 4},
+    {"type": "breathe", "name": "respiración", "gain": 2.0, "box": [215, 560, 610, 930], "center": [420, 690], "radius": [175, 125], "period": 4.8, "amp": 2.4},
+    {"type": "flame", "name": "llama", "box": [56, 936, 96, 1004], "center": [76, 972], "floor": 1046, "halo": 95, "glow": 1.0}
+  ],
+  "L03": [
+    {"type": "flame", "name": "llama", "box": [482, 276, 510, 312], "center": [495, 297], "floor": null, "halo": 40, "glow": 0.55},
+    {"type": "sway", "name": "manto", "gain": 1.5, "box": [380, 840, 744, 1000], "amp": 1.6, "speed": 0.55, "anchor": 840, "seed": 6}
+  ],
+  "L04": [
+    {"type": "flame", "name": "llama", "box": [452, 402, 478, 434], "center": [465, 420], "floor": null, "halo": 60, "glow": 0.8},
+    {"type": "sway", "name": "hojas", "box": [0, 0, 190, 230], "amp": 1.5, "speed": 0.7, "anchor": null, "seed": 2}
+  ],
+  "L05": [
+    {"type": "sway", "name": "cipreses", "gain": 1.4, "box": [425, 160, 490, 340], "amp": 1.6, "speed": 0.7, "anchor": 340, "seed": 4},
+    {"type": "sway", "name": "hojas", "box": [0, 0, 330, 190], "amp": 1.5, "speed": 0.6, "anchor": null, "seed": 2},
+    {"type": "sway", "name": "matorrales", "box": [380, 255, 520, 365], "amp": 1.2, "speed": 0.7, "anchor": 365, "seed": 7},
+    {"type": "birds", "name": "pájaros", "box": [150, 0, 744, 185], "every": 4, "behind": [], "sky": [[150, 0], [744, 0], [744, 185], [150, 185]], "lum": 162}
+  ],
+  "L06": [
+    {"type": "sway", "name": "manto", "gain": 0.8, "box": [300, 700, 600, 960], "amp": 1.5, "speed": 0.6, "anchor": 700, "seed": 6},
+    {"type": "motes", "name": "motas", "gain": 0.6, "box": [180, 150, 744, 950], "n": 70, "alpha": 0.9, "size": 1.4}
+  ],
+  "L07": [
+    {"type": "birds", "name": "pájaros", "box": [470, 10, 670, 200], "every": 3, "behind": [],
+     "sky": [[482, 30], [576, 0], [658, 0], [658, 170], [640, 160], [622, 140], [600, 160], [586, 170], [586, 215], [548, 215], [548, 184], [534, 178], [520, 184], [520, 215], [482, 215]]},
+    {"type": "sway", "name": "barba", "gain": 0.5, "box": [380, 380, 530, 560], "amp": 1.3, "speed": 0.8, "anchor": 380, "seed": 6}
+  ],
+  "L08": [
+    {"type": "sway", "name": "hojas", "gain": 0.97, "box": [0, 0, 744, 330], "amp": 1.5, "speed": 0.6, "anchor": null, "seed": 3},
+    {"type": "sway", "name": "hierba", "gain": 0.97, "box": [0, 780, 744, 1116], "amp": 1.1, "speed": 0.9, "anchor": 1116, "seed": 5}
+  ],
+  "L09": [
+    {"type": "sway", "name": "hojas", "box": [268, 0, 640, 210], "amp": 1.6, "speed": 0.7, "anchor": null, "seed": 3},
+    {"type": "ripples", "name": "ondas", "gain": 2.39, "box": [495, 558, 744, 615], "center": [655, 585], "squash": 3.2},
+    {"type": "drops", "name": "gotas", "gain": 0.74, "box": [570, 410, 610, 520], "x_from": 578, "x_to": 598, "y_from": 422, "y_to": 515}
+  ],
+  "L10": [
+    {"type": "sway", "name": "hojas", "box": [100, 0, 420, 300], "amp": 1.5, "speed": 0.6, "anchor": null, "seed": 2},
+    {"type": "sway", "name": "ciprés", "gain": 2.5, "box": [436, 255, 486, 355], "amp": 1.2, "speed": 0.8, "anchor": 355, "seed": 4},
+    {"type": "clouds", "name": "nubes", "box": [0, 0, 744, 1116], "n": 1, "speed": 16, "alpha": 0.3}
+  ],
+  "L11": [
+    {"type": "sway", "name": "hojas", "box": [0, 0, 420, 300], "amp": 1.4, "speed": 0.6, "anchor": null, "seed": 2},
+    {"type": "sway", "name": "cipreses", "gain": 1.9, "box": [270, 255, 330, 390], "amp": 1.1, "speed": 0.8, "anchor": 390, "seed": 4}
+  ],
+  "L12": [
+    {"type": "sway", "name": "ciprés", "gain": 2.5, "box": [24, 10, 116, 405], "amp": 1.6, "speed": 0.6, "anchor": 405, "seed": 1},
+    {"type": "birds", "name": "pájaros", "gain": 2.5, "box": [0, 60, 744, 300], "every": 9, "sky": null, "behind": [
+      [[70, 0], [105, 120], [118, 260], [112, 405], [28, 405], [22, 260], [35, 120]],
+      [[195, 440], [200, 330], [240, 255], [300, 232], [370, 250], [405, 320], [400, 430], [480, 470], [520, 560], [520, 1116], [150, 1116], [150, 520]]
+    ]}
+  ],
+  "L13": [
+    {"type": "flame", "name": "llama", "box": [504, 786, 528, 824], "center": [515, 806], "floor": null, "halo": 55, "glow": 0.8},
+    {"type": "sway", "name": "hojas", "gain": 1.5, "box": [0, 0, 330, 200], "amp": 1.4, "speed": 0.6, "anchor": null, "seed": 2},
+    {"type": "motes", "name": "motas", "box": [0, 0, 744, 1116], "n": 50, "alpha": 0.9, "size": 1.3}
+  ],
+  "L14": [
+    {"type": "sun", "name": "sol", "gain": 2.5, "box": [0, 236, 136, 372], "center": [42, 343]},
+    {"type": "motes", "name": "motas", "box": [0, 380, 600, 1000], "n": 90, "alpha": 1.2, "size": 1.5},
+    {"type": "gnomon", "name": "sombra", "box": [520, 556, 744, 650], "center": [633, 603], "rx": 110, "ry": 44,
+     "painted": [[633, 604], [660, 593], [704, 594], [730, 633], [700, 626], [646, 613]]}
+  ]
+}

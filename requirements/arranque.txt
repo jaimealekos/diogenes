@@ -1,0 +1,8 @@
+# Configuración del lanzador (Diogenes.exe) para preparar runtime\ la primera vez. clave=valor.
+# Python portable: versión fijada; si su descarga falla, el lanzador busca la última 3.12.x en el listado.
+python_version=3.12.10
+python_url=https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip
+python_listing=https://www.python.org/ftp/python/
+python_series=3.12
+python_sha256=4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3
+get_pip_url=https://bootstrap.pypa.io/get-pip.py
