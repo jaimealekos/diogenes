@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diogenes · storyboard y guion visual</title>
+<meta name="description" content="Las catorce láminas de Diogenes, su movimiento y el guion que decide cuál se ve según lo que hace el programa.">
+<!-- Página pública de las láminas. Se sirve tal cual (GitHub Pages o cualquier web). -->
+<style>
+  :root {
+    --papel: #f3ecdc; --papel-2: #ece3cf; --tinta: #2a2117; --tenue: #7d705c; --filete: #cbbd9c;
+    --rubrica: #9a2b1b; --farol: #c9781e;
+    --letra: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--papel); }
+  body { margin: 0; color: var(--tinta); font: 16px/1.55 var(--letra); }
+  a { color: var(--rubrica); }
+  header, main, footer { max-width: 1480px; margin: 0 auto; padding: 0 28px; }
+  header { padding-top: 30px; border-bottom: 1px solid var(--filete); padding-bottom: 14px; }
+  h1 { margin: 0; font-weight: normal; font-variant: small-caps; letter-spacing: .14em; font-size: 30px; }
+  h1 b { color: var(--rubrica); font-weight: normal; }
+  .lede { margin: 6px 0 0; font-style: italic; color: var(--tenue); max-width: 92ch; }
+  h2 { font-weight: normal; font-variant: small-caps; letter-spacing: .14em; color: var(--rubrica); font-size: 19px;
+       margin: 34px 0 6px; }
+  .note { color: var(--tenue); font-style: italic; font-size: 14px; margin: 0 0 14px; max-width: 100ch; }
+
+  .escena { display: flex; gap: 44px; align-items: flex-start; margin-top: 26px; flex-wrap: wrap; }
+  .panel { width: 420px; text-align: center; }
+  .marco { padding: 5px; border: 1px solid var(--tinta); outline: 3px double var(--tinta); outline-offset: 3px;
+           background: var(--papel); display: inline-block; }
+  #stage { display: block; width: 372px; height: 558px; }
+  .num { margin-top: 16px; font-variant: small-caps; letter-spacing: .2em; color: var(--tenue); font-size: 13px; }
+  .tit { font-style: italic; font-size: 19px; }
+  .est { color: var(--rubrica); font-variant: small-caps; letter-spacing: .1em; font-size: 15px; margin-top: 2px; }
+  .pie { font-style: italic; color: var(--tenue); font-size: 14px; min-height: 22px; }
+  .prog { width: 300px; height: 1px; background: var(--filete); margin: 8px auto 0; position: relative; }
+  .prog i { position: absolute; left: 0; top: -1px; height: 3px; background: var(--tinta); }
+  .prog[hidden] { display: none; }
+
+  .momentos { flex: 1; min-width: 420px; }
+  .momentos ol { list-style: none; padding: 0; margin: 0; columns: 2 340px; column-gap: 28px; }
+  .momentos li { break-inside: avoid; }
+  .momentos button { display: block; width: 100%; text-align: left; font: inherit; color: inherit;
+                     background: transparent; border: 0; border-bottom: 1px solid var(--filete); padding: 7px 4px 6px;
+                     cursor: pointer; }
+  .momentos button:hover { background: var(--papel-2); }
+  .momentos button[aria-pressed="true"] { color: var(--rubrica); }
+  .momentos button span { display: block; font-style: italic; color: var(--tenue); font-size: 14px; }
+  .momentos button b { font-weight: normal; font-variant: small-caps; letter-spacing: .1em; color: var(--tenue);
+                       font-size: 13px; margin-right: .6ch; }
+  .mandos { margin: 16px 0 0; display: flex; gap: 8px; flex-wrap: wrap; }
+  .mandos button { font: 14px var(--letra); background: transparent; border: 1px solid var(--filete); padding: 4px 12px;
+                   cursor: pointer; color: var(--tinta); }
+  .mandos button[aria-pressed="true"] { color: var(--rubrica); border-color: var(--rubrica); }
+
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  th { text-align: left; font-weight: normal; font-variant: small-caps; letter-spacing: .1em; color: var(--tenue);
+       border-bottom: 1px solid var(--tinta); padding: 4px 10px 4px 0; }
+  td { border-bottom: 1px solid var(--filete); padding: 6px 10px 6px 0; vertical-align: top; }
+  td.l { white-space: nowrap; font-variant: small-caps; letter-spacing: .08em; }
+  td i { color: var(--tenue); }
+
+  .galeria { display: grid; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr)); gap: 34px 26px; }
+  .lam { text-align: center; }
+  .lam .marco canvas { display: block; width: 248px; height: 372px; }
+  .lam .n { margin-top: 12px; font-variant: small-caps; letter-spacing: .18em; color: var(--tenue); font-size: 12px; }
+  .lam .t { font-style: italic; font-size: 16px; }
+  .lam .d { font-size: 13px; color: var(--tenue); font-style: italic; margin-top: 2px; }
+  .lam .m { font-size: 13px; color: var(--rubrica); margin-top: 2px; }
+
+  footer { color: var(--tenue); font-size: 14px; font-style: italic; padding: 36px 28px 44px;
+           border-top: 1px solid var(--filete); margin-top: 40px; }
+  @media (max-width: 760px) { .momentos { min-width: 0; } .momentos ol { columns: 1; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Di<b>ó</b>genes · storyboard y guion visual</h1>
+  <p class="lede">El panel izquierdo de <a href="https://github.com/jaimealekos/diogenes">Diogenes</a> muestra una lámina
+    grabada que cambia según lo que hace el programa: reposo, escaneo, transcripción, búsqueda, fallos.
+    Las láminas son fijas; el movimiento (llamas, agua, viento, respiración) se dibuja encima en cada fotograma.
+    Esta página reproduce el panel, el guion completo y las catorce láminas.</p>
+</header>
+
+<main>
+  <div class="escena">
+    <div class="panel">
+      <div class="marco"><canvas id="stage" width="744" height="1116" aria-label="Panel de la lámina"></canvas></div>
+      <div class="num" id="num"></div>
+      <div class="tit" id="tit"></div>
+      <div class="est" id="est"></div>
+      <div class="pie" id="pie"></div>
+      <div class="prog" id="prog" hidden><i id="progBar"></i></div>
+    </div>
+    <div class="momentos">
+      <h2 style="margin-top:0">Guion</h2>
+      <p class="note">Cada momento del programa tiene su lámina. Los trabajos largos imprimen la lámina de arriba abajo
+        con su avance real. Pulsa un momento para verlo; en «recorrido» pasan solos.</p>
+      <ol id="lista"></ol>
+      <div class="mandos">
+        <button id="bAuto" aria-pressed="true">recorrido</button>
+        <button id="bPausa" aria-pressed="false">pausa</button>
+        <button id="bZonas" aria-pressed="false">ver zonas de movimiento</button>
+      </div>
+    </div>
+  </div>
+
+  <h2>Tabla del guion</h2>
+  <table>
+    <thead><tr><th>Momento</th><th>Lámina</th><th>Estado en el panel</th><th>Sentido</th></tr></thead>
+    <tbody id="tabla"></tbody>
+  </table>
+
+  <h2>Las catorce láminas</h2>
+  <p class="note">Bajo cada lámina, lo que se mueve. «Ver zonas de movimiento» marca dónde actúa cada efecto.</p>
+  <div class="galeria" id="galeria"></div>
+</main>
+
+<footer>
+  Láminas: ilustraciones generadas con IA (OpenAI GPT Image) a partir de un guion propio, a la manera de los grabados
+  del siglo XVI, y entintadas en sepia. Movimiento: <code>js/motor.js</code>, misma lógica que el panel del programa
+  (<code>app/diogenes/gui/movimiento.py</code>). Licencia MIT.
+</footer>
+
+<script src="js/motor.js"></script>
+<script src="js/laminas.js"></script>
+<script src="js/pagina.js"></script>
+</body>
+</html>
