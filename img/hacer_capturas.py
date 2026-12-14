@@ -141,9 +141,10 @@ def gif(w, pump, Job) -> None:
     thumbs = Job(3, "scan", 1, "RODAJE-CORINTO", state="activo", phase=2, label="miniaturas", total=100)
     whisper = Job(4, "whisper", 1, "RODAJE-CORINTO", state="activo", phase=1, label="transcribiendo audio",
                   total=100)
+    mirror = Job(5, "mirror-copy", 1, "RODAJE-CORINTO", state="activo", label="copiando lo que falta", total=100)
     # (segundos, trabajos, evento, avance que recorre el trabajo durante el plano)
     script = [(3.0, [], None, None), (3.0, [], "conectado", None), (3.0, [scan], None, None),
-              (4.5, [thumbs], None, thumbs), (3.5, [whisper], None, None)]
+              (4.5, [thumbs], None, thumbs), (3.5, [whisper], None, None), (4.5, [mirror], None, mirror)]
     frames = []
     for seconds, jobs, event, progress in script:
         panel.events.clear()

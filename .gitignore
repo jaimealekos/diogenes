@@ -8,3 +8,6 @@ data/
 Diogenes.exe
 __pycache__/
 *.pyc
+
+# Temporales de trabajo (capturas, pruebas)
+tmp/

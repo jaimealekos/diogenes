@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NO_WINDOW = 0x08000000
-LETTERS = {"RODAJE-CORINTO": "X", "RODAJE-ATENAS": "Y"}
+LETTERS = {"RODAJE-CORINTO": "V", "RODAJE-ATENAS": "W"}   # letras libres para subst
 COLLECTION = "Documental Diógenes"
 JOBS = ("scan", "whisper", "visual")
 
