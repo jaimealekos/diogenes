@@ -1,4 +1,4 @@
-// Las catorce láminas con sus efectos de movimiento (intensidades aprobadas) y el guion:
+// Las diecisiete láminas con sus efectos de movimiento (intensidades aprobadas) y el guion:
 // qué lámina muestra Diogenes según lo que esté haciendo. Mismo contenido que
 // skins/libro/movimiento.json y app/diogenes/gui/lamina.py.
 
@@ -27,7 +27,7 @@ const LAMINAS = [
     G(1.4, sway("cipreses", [425, 160, 490, 340], 1.6, 0.7, 340, 4)),
     sway("hojas", [0, 0, 330, 190], 1.5, 0.6, null, 2),
     sway("matorrales", [380, 255, 520, 365], 1.2, 0.7, 365, 7),
-    birds("pájaros", [150, 0, 744, 185], 4, [], [[150, 0], [744, 0], [744, 185], [150, 185]], 162),
+    birds("pájaros", [150, 0, 744, 185], 4, [], [[150, 0], [744, 0], [744, 185], [150, 185]], 115),
   ]],
   ["L06", "VI", "Cuenta las columnas del pórtico", "El bajo del manto se mece · motas de polvo", [
     G(0.8, sway("manto", [300, 700, 600, 960], 1.5, 0.6, 700, 6)),
@@ -75,6 +75,21 @@ const LAMINAS = [
     gnomon("sombra", [520, 556, 744, 650], [633, 603], 110, 44,
            [[633, 604], [660, 593], [704, 594], [730, 633], [700, 626], [646, 613]]),
   ]],
+  ["L15", "XV", "Compara dos calaveras", "Ciprés al viento · pájaros que cruzan el cielo por detrás del ciprés y de la cabeza", [
+    G(1.5, sway("ciprés", [40, 0, 200, 300], 1.5, 0.6, 300, 4)),
+    G(1.55, birds("pájaros", [0, 30, 744, 190], 5, [
+      [[96, 0], [154, 0], [162, 40], [168, 80], [178, 130], [192, 180], [200, 230], [200, 320], [30, 320], [36, 200], [44, 140], [56, 90], [74, 50]],
+      [[224, 320], [222, 220], [230, 185], [250, 158], [280, 136], [315, 124], [350, 126], [382, 140], [408, 162], [424, 190], [432, 220], [434, 320]],
+    ], [[0, 0], [744, 0], [744, 230], [0, 230]])),
+  ]],
+  ["L16", "XVI", "Enciende un farol con el suyo", "La llama de su farol · la llama de la varilla que pasa al otro · el bajo del manto se mece", [
+    G(0.5, flame("llama", [200, 600, 280, 680], 240, 640, null, 60, 0.8)),
+    G(0.5, flame("llama de la varilla", [592, 472, 612, 494], 602, 484, null, 35, 0.6)),
+    G(1.5, sway("manto", [130, 750, 500, 940], 1.5, 0.55, 750, 6)),
+  ]],
+  ["L17", "XVII", "Examina monedas en la mesa de cambista", "Motas de polvo en la luz", [
+    motes("motas", [0, 0, 744, 1116], 60, 0.9, 1.3),
+  ]],
 ];
 
 // Guion: momento del programa -> lámina, estado y pie (como el panel de app/diogenes/gui/lamina.py).
@@ -104,9 +119,15 @@ const GUION = [
     porque: "«Apártate, que me tapas el sol.»" },
   { id: "esperando", momento: "Esperando a que vuelva un disco", lam: "L12", estado: "Esperando un disco",
     pie: "Esperando a que vuelva RODAJE-ATENAS", porque: "Espera sentado en el camino." },
-  { id: "equipaje", momento: "Descarga de componentes, copia de seguridad", lam: "L13",
+  { id: "equipaje", momento: "Descarga de componentes, copia del catálogo, copia de un disco incompleta", lam: "L13",
     estado: "Preparando el equipaje", pie: "descargando modelo de Whisper large-v3", progreso: true,
     porque: "Guarda sus pocas cosas en la alforja." },
   { id: "jornadas", momento: "Pestaña de jornadas", lam: "L14", estado: "Jornadas", pie: "Los días de rodaje",
     porque: "El reloj de sol marca la hora real del equipo." },
+  { id: "comparar", momento: "Copia de un disco: comparar con su disco de copia", lam: "L15", estado: "Comparando con la copia",
+    pie: "RODAJE-CORINTO · comparando", porque: "«No distingo los huesos de tu padre de los de un esclavo»: compara hasta no ver diferencia." },
+  { id: "completar", momento: "Copia de un disco: completar lo que falta", lam: "L16", estado: "Completando la copia",
+    pie: "RODAJE-CORINTO · copiando lo que falta", progreso: true, porque: "Enciende otro farol con el suyo: la luz se da sin perderse." },
+  { id: "verificar", momento: "Copia de un disco: verificar a fondo", lam: "L17", estado: "Verificando la copia",
+    pie: "RODAJE-CORINTO · verificando", progreso: true, porque: "Hijo de cambista: prueba una a una lo que vale cada moneda." },
 ];
