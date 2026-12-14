@@ -132,6 +132,22 @@ function loop(now) {
 
 // ───────────────────────── visor: la lámina en grande, con su movimiento, sobre la página oscurecida
 
+// Se crea aquí (marcado y estilos) para que funcione aunque el navegador tenga en caché un index.html anterior.
+const VISOR_CSS = `
+  .lam .marco { cursor: zoom-in; }
+  .visor { position: fixed; inset: 0; z-index: 50; background: rgba(20, 15, 10, .82); display: flex;
+           align-items: center; justify-content: center; cursor: zoom-out; }
+  .visor[hidden] { display: none; }
+  .visor .hoja { background: var(--papel); padding: 18px 18px 12px; text-align: center; cursor: default;
+                 box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
+  .visor canvas { display: block; height: min(80vh, 1116px); width: auto; aspect-ratio: 2 / 3; }
+  .visor .n { margin-top: 10px; font-variant: small-caps; letter-spacing: .18em; color: var(--tenue); font-size: 12px; }
+  .visor .t { font-style: italic; font-size: 17px; }
+  body.con-visor { overflow: hidden; }`;
+document.head.insertAdjacentHTML("beforeend", `<style>${VISOR_CSS}</style>`);
+document.body.insertAdjacentHTML("beforeend", `<div class="visor" id="visor" hidden><div class="hoja">
+  <div class="marco"><canvas id="visorLamina" width="744" height="1116" aria-label="Lámina ampliada"></canvas></div>
+  <div class="n" id="visorN"></div><div class="t" id="visorT"></div></div></div>`);
 const visor = $("visor"), zoomCtx = $("visorLamina").getContext("2d");
 let zoomed = null;
 function openZoom(p) {
