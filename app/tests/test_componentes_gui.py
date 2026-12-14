@@ -275,7 +275,7 @@ class VisualClientTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(diogenes.__version__, "0.1")
+        self.assertEqual(diogenes.__version__, "0.2")
 
 
 if __name__ == "__main__":

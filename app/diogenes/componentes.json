@@ -1,6 +1,6 @@
 {
   "_doc": "Componentes grandes que Diogenes descarga solo la primera vez (core/componentes.py). Las URL se resuelven en cada descarga.",
-  "user_agent": "Diogenes/0.1",
+  "user_agent": "Diogenes/0.2",
   "ffmpeg": {
     "label": "ffmpeg (miniaturas y datos técnicos)",
     "github": [

@@ -1,4 +1,4 @@
-# Diogenes 0.1
+# Diogenes 0.2
 
 Catálogo de discos de rodaje para Windows. Recorre los discos externos de un archivo audiovisual y guarda en una base de datos local la estructura de carpetas, los datos técnicos, una miniatura de cada clip, la transcripción de lo que se dice (Whisper) y una huella visual de cada imagen (CLIP). Todo se consulta después sin conectar los discos.
 

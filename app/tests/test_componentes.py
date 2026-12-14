@@ -218,7 +218,7 @@ class TestComponentes(unittest.TestCase):
 
         seen = []
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            componentes.Http("Diogenes/0.1", retries=0).download(
+            componentes.Http("Diogenes/0.2", retries=0).download(
                 "http://x/ffmpeg.zip", dest, lambda done, total: seen.append((done, total)))
 
         self.assertEqual(captured["range"], "bytes=4-")
@@ -240,7 +240,7 @@ class TestComponentes(unittest.TestCase):
         seen = []
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
                 mock.patch.object(componentes.time, "sleep"):
-            componentes.Http("Diogenes/0.1", retries=1).download(
+            componentes.Http("Diogenes/0.2", retries=1).download(
                 "http://x/ffmpeg.zip", dest, lambda done, total: seen.append((done, total)))
 
         self.assertEqual(ranges, [None, "bytes=4-"])
@@ -261,7 +261,7 @@ class TestComponentes(unittest.TestCase):
                                          {"Content-Range": "bytes */10"}, None)
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_416):
-            componentes.Http("Diogenes/0.1", retries=0).download(
+            componentes.Http("Diogenes/0.2", retries=0).download(
                 "http://x/completo.bin", dest, lambda done, total: None)
 
         self.assertEqual(calls, ["bytes=10-"])
@@ -281,7 +281,7 @@ class TestComponentes(unittest.TestCase):
             return FakeResponse(b"0123456789", {"Content-Length": "10"}, 200)
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_reinicio):
-            componentes.Http("Diogenes/0.1", retries=0).download(
+            componentes.Http("Diogenes/0.2", retries=0).download(
                 "http://x/reinicio.bin", dest, lambda done, total: None)
 
         self.assertEqual(calls, ["bytes=5-", None])
@@ -297,7 +297,7 @@ class TestComponentes(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=fake_404), \
                 mock.patch.object(componentes.time, "sleep"):
             with self.assertRaises(componentes.ComponentError):
-                componentes.Http("Diogenes/0.1", retries=3).download(
+                componentes.Http("Diogenes/0.2", retries=3).download(
                     "http://x/permanente.bin", self.root / "permanente.bin", lambda done, total: None)
         self.assertEqual(calls, [None])
 

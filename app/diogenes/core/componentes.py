@@ -341,7 +341,7 @@ def install(comp: str, emit, ctl, cfg: dict | None = None, root: Path | None = N
     if comp not in ORDER:
         raise ComponentError(f"Componente desconocido: {comp}")
     if http is None:
-        http = Http(cfg.get("user_agent", "Diogenes/0.1"))
+        http = Http(cfg.get("user_agent", "Diogenes/0.2"))
     emit({"ev": "phase", "phase": ORDER.index(comp) + 1, "label": f"descargando {_label(cfg, comp)}", "total": 0})
     if comp == "ffmpeg":
         _install_ffmpeg(cfg, root, emit, ctl, http)
@@ -559,7 +559,7 @@ def install_missing(emit, ctl, cfg: dict | None = None, root: Path | None = None
     cfg = load_config() if cfg is None else cfg
     root = _root(root)
     if http is None:
-        http = Http(cfg.get("user_agent", "Diogenes/0.1"))
+        http = Http(cfg.get("user_agent", "Diogenes/0.2"))
     try:
         todo = missing("all", cfg, root)
         for comp in ORDER:

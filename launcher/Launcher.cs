@@ -15,11 +15,11 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Diogenes")]
 [assembly: System.Reflection.AssemblyProduct("Diogenes - archivo de rodajes")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
 
 public static class Launcher {
     const int Tls12Tls13 = 15360; // ServicePointManager.SecurityProtocol = Tls12 (3072) | Tls13 (12288)
-    const string UserAgent = "Diogenes/0.1";
+    const string UserAgent = "Diogenes/0.2";
     const int ProgressMax = 100;
     const string MutexName = "Diogenes.Arranque";
 
