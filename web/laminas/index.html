@@ -69,6 +69,17 @@
   .lam .d { font-size: 13px; color: var(--tenue); font-style: italic; margin-top: 2px; }
   .lam .m { font-size: 13px; color: var(--rubrica); margin-top: 2px; }
 
+  .lam .marco { cursor: zoom-in; }
+  .visor { position: fixed; inset: 0; z-index: 50; background: rgba(20, 15, 10, .82); display: flex;
+           align-items: center; justify-content: center; cursor: zoom-out; }
+  .visor[hidden] { display: none; }
+  .visor .hoja { background: var(--papel); padding: 18px 18px 12px; text-align: center; cursor: default;
+                 box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
+  .visor canvas { display: block; height: min(80vh, 1116px); width: auto; aspect-ratio: 2 / 3; }
+  .visor .n { margin-top: 10px; font-variant: small-caps; letter-spacing: .18em; color: var(--tenue); font-size: 12px; }
+  .visor .t { font-style: italic; font-size: 17px; }
+  body.con-visor { overflow: hidden; }
+
   footer { color: var(--tenue); font-size: 14px; font-style: italic; padding: 36px 28px 44px;
            border-top: 1px solid var(--filete); margin-top: 40px; }
   @media (max-width: 760px) { .momentos { min-width: 0; } .momentos ol { columns: 1; } }
@@ -116,6 +127,14 @@
   <p class="note">Bajo cada lámina, lo que se mueve. «Ver zonas de movimiento» marca dónde actúa cada efecto.</p>
   <div class="galeria" id="galeria"></div>
 </main>
+
+<div class="visor" id="visor" hidden>
+  <div class="hoja">
+    <div class="marco"><canvas id="visorLamina" width="744" height="1116" aria-label="Lámina ampliada"></canvas></div>
+    <div class="n" id="visorN"></div>
+    <div class="t" id="visorT"></div>
+  </div>
+</div>
 
 <footer>
   Láminas: ilustraciones generadas con IA (OpenAI GPT Image) a partir de un guion propio, a la manera de los grabados
