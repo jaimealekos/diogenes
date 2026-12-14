@@ -123,10 +123,36 @@ function loop(now) {
   }
   const active = new Set([GUION[S2.cur].lam]);
   if (S2.prev !== null) active.add(GUION[S2.prev].lam);
+  if (zoomed) active.add(zoomed.id);
   for (const p of Object.values(plates)) if (p.visible || active.has(p.id)) p.frame(S.t);
   drawStage(S.t, now);
+  if (zoomed) zoomCtx.drawImage(zoomed.cv, 0, 0);
   requestAnimationFrame(loop);
 }
+
+// ───────────────────────── visor: la lámina en grande, con su movimiento, sobre la página oscurecida
+
+const visor = $("visor"), zoomCtx = $("visorLamina").getContext("2d");
+let zoomed = null;
+function openZoom(p) {
+  zoomed = p;
+  $("visorN").textContent = `lámina ${p.n}`;
+  $("visorT").textContent = `${p.title}.`;
+  visor.hidden = false;
+  document.body.classList.add("con-visor");
+}
+function closeZoom() {
+  zoomed = null;
+  visor.hidden = true;
+  document.body.classList.remove("con-visor");
+}
+gallery.addEventListener("click", e => {
+  const fig = e.target.closest(".marco");
+  const p = fig && Object.values(plates).find(q => q.fig.contains(fig));
+  if (p) openZoom(p);
+});
+visor.addEventListener("click", e => { if (!e.target.closest(".hoja")) closeZoom(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && zoomed) closeZoom(); });
 
 // ───────────────────────── mandos
 
