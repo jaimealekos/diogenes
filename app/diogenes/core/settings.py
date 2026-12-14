@@ -19,6 +19,7 @@ DEFAULTS = {
     "layout": {},
     "history": [],
     "auto_rescan": False,
+    "auto_mirror": False,
     "max_parallel": 1,
     "collapsed_collections": [],   # colecciones plegadas en el panel izquierdo (ids)
 }

@@ -25,6 +25,15 @@ Las capturas son de un disco de ejemplo generado con `img/disco_demo.py` (vídeo
 - Re-escaneo de solo los cambios. Si un disco se desconecta a mitad de un trabajo, el trabajo espera a que vuelva; nunca se borra nada del catálogo por un disco ausente.
 - Navegación por las carpetas de cualquier disco catalogado sin tenerlo conectado.
 
+### Copias de seguridad de discos
+- Cada disco del catálogo puede tener uno o varios discos de copia (capacidad igual o mayor). Se asignan una vez desde el índice de colecciones o desde la ficha del disco; el disco de copia lleva su propio `.diogenes_id` y no aparece en el catálogo.
+- Con el disco y su copia conectados a la vez, el programa los compara solo (ruta, tamaño y fecha) y, si falta algo, propone completar la copia con un botón. Opción para completarla sin preguntar.
+- El disco original nunca se escribe. Lo que sobra o ha cambiado en la copia no se borra: pasa a `.diogenes_backup\retirados` dentro de la copia y se vacía a mano.
+- Copias hechas antes a mano: al asignarlas se reconocen (también si están en una carpeta) y solo se copia lo que falta.
+- Verificación a fondo (relee los dos discos y repara lo que no coincide), registro de operaciones y copia del catálogo dentro de cada disco de copia.
+- Marca del estado de la copia en el índice, resumen en la barra inferior, aviso al conectar un disco cuya copia no está al día y discos «completados».
+- Si el disco no está conectado pero su copia al día sí, los ficheros se abren desde la copia. Si el disco se pierde, la copia puede pasar a ocupar su lugar.
+
 ### Búsqueda
 - Línea de órdenes con opciones (tabla más abajo), historial, autocompletado y búsquedas guardadas.
 - Búsqueda única: unas palabras sueltas buscan en nombres, rutas y notas y, a la vez, por contenido visual. Los resultados visuales llegan después, en un bloque aparte, sin repetir ficheros.
@@ -145,7 +154,7 @@ Pruebas sin red. `compilar.ps1` compila el lanzador (`launcher\Launcher.cs`, csc
 
 ## Láminas
 
-El panel izquierdo muestra una de catorce láminas grabadas según lo que hace el programa: reposo, escaneo, transcripción, búsqueda, fallos, espera de un disco. Las láminas son fijas; el movimiento (llama del farol, agua, viento, respiración, la sombra de un reloj de sol que marca la hora real) se dibuja encima en cada fotograma. Los trabajos con avance imprimen la lámina de arriba abajo. Guion completo, láminas y movimiento en [jaimealekos.github.io/diogenes](https://jaimealekos.github.io/diogenes/).
+El panel izquierdo muestra una de diecisiete láminas grabadas según lo que hace el programa: reposo, escaneo, transcripción, búsqueda, copias de discos, fallos, espera de un disco. Las láminas son fijas; el movimiento (llama del farol, agua, viento, respiración, la sombra de un reloj de sol que marca la hora real) se dibuja encima en cada fotograma. Los trabajos con avance imprimen la lámina de arriba abajo. Guion completo, láminas y movimiento en [jaimealekos.github.io/diogenes](https://jaimealekos.github.io/diogenes/).
 
 ## Licencia
 

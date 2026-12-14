@@ -23,12 +23,21 @@ from .movimiento import Motion
 EVENTS = [
     ("duda", 15, "alejandro", "Fallo"),
     ("nuevo", 12, "recien", "Disco nuevo"),
+    ("copia_pendiente", 12, "alforja", "Copia incompleta"),
     ("conectado", 10, "perro", "Disco conocido"),
     ("sin_resultados", 12, "estatua", "Sin resultados"),
     ("buscando", 8, "farol", "Buscando"),
     ("copia", 10, "alforja", "Copia de seguridad"),
+    ("copia_al_dia", 10, "sol", "Copia al día"),
     ("terminado", 12, "sol", "Trabajo terminado"),
 ]
+# Trabajos de copia de discos: (lámina, estado)
+MIRROR_PLATES = {
+    "mirror-check": ("calaveras", "Comparando con la copia"),
+    "mirror-copy": ("faroles", "Completando la copia"),
+    "mirror-verify": ("monedas", "Verificando la copia"),
+    "mirror-empty-trash": ("muchacho", "Vaciando retirados"),
+}
 IDLE_SLEEP_S = 600          # tras 10 min sin actividad, Diógenes se duerme
 NIGHT_FROM, NIGHT_TO = 22, 7
 FADE_S = 1.4                # fundido entre láminas
@@ -71,6 +80,9 @@ def _job_choice(j) -> Choice | None:
         return Choice("leccion", "Transcribiendo", pie, frac)
     if j.kind == "visual":
         return Choice("muchacho", "Huellas visuales", pie, frac)
+    if j.kind in MIRROR_PLATES:
+        plate, state = MIRROR_PLATES[j.kind]
+        return Choice(plate, state, pie, frac)
     return None
 
 

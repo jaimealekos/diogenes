@@ -314,9 +314,17 @@ class InfoPanel(QWidget):
         self.big.set_file(r["id"], r["nthumbs"] or 0, r["kind"])
         letter = self.state.letter(r["disk_id"])
         on = letter is not None
+        root = self.state.source_root(r["disk_id"])
         dim = sk.hex("dim")
-        disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("accent")}">● conectado ({letter})</span>'
-                    if on else f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("dd")}">○ en la estantería</span>')
+        if on:
+            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("accent")}">'
+                        f'● conectado ({letter})</span>')
+        elif self.state.via_backup(r["disk_id"]):
+            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("accent")}">'
+                        f'◆ desde su copia ({root[:2]})</span>')
+        else:
+            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("dd")}">'
+                        f'○ en la estantería</span>')
         folder = r["path"].rsplit("\\", 1)[0] if "\\" in r["path"] else ""
         src_txt = {"cámara": "metadatos de cámara", "meta": "metadatos", "exif": "EXIF", "bwf": "grabadora",
                    "carpeta": "nombre de carpeta", "mtime": "fecha del fichero"}.get(r["shoot_src"] or "", "")
@@ -432,8 +440,15 @@ class InfoPanel(QWidget):
         self.big.hide()
         d = self.lib.disk(f["disk_id"])
         letter = self.state.letter(f["disk_id"])
+        root = self.state.source_root(f["disk_id"])
+        if letter:
+            disk_txt = f' <span style="color:{sk.hex("accent")}">● {letter}</span>'
+        elif self.state.via_backup(f["disk_id"]):
+            disk_txt = f' <span style="color:{sk.hex("accent")}">◆ desde su copia ({root[:2]})</span>'
+        else:
+            disk_txt = ""
         rows = [
-            ("disco", html_escape(d["name"]) + (f' <span style="color:{sk.hex("accent")}">● {letter}</span>' if letter else "")),
+            ("disco", html_escape(d["name"]) + disk_txt),
             ("ruta", brk(html_escape(f["path"] or "/"))),
             ("jornada", fmt_date(f["date_hint"]) if f["date_hint"] else None),
             ("contenido", f'{f["file_count"]} ficheros · {fmt_size(f["total_size"])}'),

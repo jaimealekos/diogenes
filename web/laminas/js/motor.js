@@ -153,9 +153,9 @@ const stars = (name, box, exclude) => ({
     for (let y = y0 + 6; y < y1 - 6; y++) for (let x = x0 + 6; x < x1 - 6; x++) {
       if (exclude.some(([a, b, c2, e]) => x >= a && x < c2 && y >= b && y < e)) continue;
       const v = lum(x, y);
-      if (v < 200) continue;
+      if (v < 168) continue;           // umbrales para las láminas igualadas (14/12)
       const ring = (lum(x - 6, y) + lum(x + 6, y) + lum(x, y - 6) + lum(x, y + 6)) / 4;
-      if (ring > 150) continue;
+      if (ring > 100) continue;
       if (found.some(s => Math.abs(s.x - x) < 10 && Math.abs(s.y - y) < 10)) continue;
       // color medio del cielo alrededor (anillo de 9 px): con él se «apaga» la estrella
       let r = 0, g = 0, b = 0, n = 0;
@@ -305,7 +305,7 @@ const motes = (name, box, n, alpha = 0.45, size = 1) => ({
       const y = y0 + ((m.y - y0 - t * 2.5 * m.v + 5 * noise(t * 0.25, m.s + 4)) % (y1 - y0) + (y1 - y0)) % (y1 - y0);
       const a = Math.min(1, k * alpha * (0.5 + 0.5 * Math.sin(t * m.v * 1.7 + m.s)) * win(y, y0, y1) * win(x, x0, x1));
       const i = ((y | 0) * W + (x | 0)) * 4, lum = (d[i] + d[i + 1] + d[i + 2]) / 3;
-      c.fillStyle = lum > 150 ? `rgba(42,33,23,${a * 0.85})` : `rgba(252,246,230,${a})`;
+      c.fillStyle = lum > 100 ? `rgba(42,33,23,${a * 0.85})` : `rgba(252,246,230,${a})`;
       c.beginPath(); c.arc(x, y, m.r, 0, 7); c.fill();
     }
   },

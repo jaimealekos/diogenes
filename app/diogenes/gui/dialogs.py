@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
 from ..core import drives
 from ..core.util import KIND_LABEL, fmt_date, fmt_dur, fmt_hours, fmt_int, fmt_size
 from . import skin as S
+from .backup_dialogs import BackupSection
 from .common import ascii_bar, button, head, html_escape, label
 from .disk_tasks import PENDING_LABEL, disk_task_views
 
@@ -282,6 +283,8 @@ class DiskSheet(QDialog):
         for b in (self.b_rescan, self.b_thumbs, self.b_whisper, self.b_visual):
             acts.addWidget(b)
         self.lay.addLayout(acts)
+        self.backup_section = BackupSection(state, jobs, disk_id, self)
+        self.lay.addWidget(self.backup_section)
         acts2 = QHBoxLayout()
         acts2.addWidget(button("imprimir ficha / etiqueta (PDF)", "print", cb=self._print))
         acts2.addWidget(button("explorar", "folder", cb=self._explore))
@@ -330,6 +333,7 @@ class DiskSheet(QDialog):
         self._t.stop()
         for sig, slot in self._links:
             sig.disconnect(slot)
+        self.backup_section.detach()
         super().done(r)
 
     def _full_refresh(self, _arg=None):
@@ -482,6 +486,9 @@ class SettingsDialog(QDialog):
         self.gpu = QCheckBox("usar la tarjeta gráfica (NVIDIA) para Whisper (desactívalo si el equipo se cuelga)")
         self.gpu.setChecked(bool(st["use_gpu"]))
         form.addRow("", self.gpu)
+        self.auto_mirror = QCheckBox("completar las copias de seguridad sin preguntar")
+        self.auto_mirror.setChecked(bool(st["auto_mirror"]))
+        form.addRow("", self.auto_mirror)
         lay.addLayout(form)
         lay.addStretch(1)
         b = QHBoxLayout()
@@ -504,7 +511,8 @@ class SettingsDialog(QDialog):
         st = self.state.settings
         st.data.update({"scan_threads": self.threads.value(), "backup_dir": self.backup.text().strip(),
                         "auto_backup_days": self.days.value(), "whisper_lang": self.lang.currentData(),
-                        "use_gpu": self.gpu.isChecked(), "max_parallel": self.par.value()})
+                        "use_gpu": self.gpu.isChecked(), "max_parallel": self.par.value(),
+                        "auto_mirror": self.auto_mirror.isChecked()})
         st.save()
         if close:
             self.accept()

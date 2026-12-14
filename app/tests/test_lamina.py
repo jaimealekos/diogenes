@@ -33,6 +33,17 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(pick(jobs=[job("scan", message="disco desconectado · esperando a que vuelva…")]).plate,
                          "camino")
 
+    def test_trabajos_de_copia(self):
+        self.assertEqual(pick(jobs=[job("mirror-check")]).plate, "calaveras")
+        self.assertEqual(pick(jobs=[job("mirror-copy")]).plate, "faroles")
+        self.assertEqual(pick(jobs=[job("mirror-verify")]).plate, "monedas")
+        self.assertEqual(pick(jobs=[job("mirror-empty-trash")]).plate, "muchacho")
+        self.assertEqual(pick(jobs=[job("mirror-copy", frac=0.3)]).frac, 0.3)
+
+    def test_avisos_de_copia(self):
+        self.assertEqual(pick(events={"copia_pendiente": NOW, "conectado": NOW}).plate, "alforja")
+        self.assertEqual(pick(events={"copia_al_dia": NOW}).state, "Copia al día")
+
     def test_progreso_solo_con_total(self):
         self.assertEqual(pick(jobs=[job("whisper", frac=0.4)]).frac, 0.4)
         self.assertIsNone(pick(jobs=[job("whisper", total=0)]).frac)

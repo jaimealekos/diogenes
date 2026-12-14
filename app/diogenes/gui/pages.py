@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 from datetime import date, timedelta
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
@@ -17,6 +18,7 @@ from ..core.util import fmt_date, fmt_dur, fmt_int, fmt_size
 from . import skin as S
 from .common import FlowLayout, ascii_bar, button, head, html_escape, label
 from .disk_tasks import ACTION_LABEL, LINK_LABEL, PENDING_LABEL, disk_task_views, listed, task_view
+from .job_detail import current_name, job_detail_lines
 from .results import ListView, ResultsModel
 
 MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
@@ -457,13 +459,13 @@ class BasketsPage(QWidget):
             r = rows.get(i)
             if not r:
                 continue
-            l = self.state.letter(r["disk_id"])
+            l = self.state.source_root(r["disk_id"])
             if not l:
                 missing.add(r["disk_name"])
                 continue
-            todo.append((l + "\\" + r["path"], r))
+            todo.append((l + r["path"], r))
             for s in self.lib.sidecars(i):
-                todo.append((l + "\\" + s["path"], None))
+                todo.append((l + s["path"], None))
         if not todo:
             QMessageBox.information(self, "Copiar", "Conecta los discos de la cesta para poder copiar los clips.")
             return
@@ -613,6 +615,7 @@ class JobsPage(QWidget):
         self.table.setColumnWidth(2, 260)
         self.table.itemSelectionChanged.connect(self._show_log)
         self.table.itemSelectionChanged.connect(self._update_buttons)
+        self.table.itemSelectionChanged.connect(self._render_detail)
         lay.addWidget(self.table, 1)
         blw = QWidget()
         bl = FlowLayout(blw)
@@ -623,6 +626,12 @@ class JobsPage(QWidget):
         for b in (self.b_pause, self.b_resume, self.b_stop, self.b_clear):
             bl.addWidget(b)
         lay.addWidget(blw)
+        lay.addWidget(label("── detalle ──", "Dim"))
+        self.detail = QLabel()
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setWordWrap(True)
+        self.detail.setMinimumWidth(10)
+        lay.addWidget(self.detail)
         lay.addWidget(label("── pendiente por disco ──", "Dim"))
         self.pend = QLabel()
         self.pend.setTextFormat(Qt.TextFormat.RichText)
@@ -642,6 +651,7 @@ class JobsPage(QWidget):
         self._t.timeout.connect(self._render)
         self._t.start(700)
         self._update_buttons()
+        self._render_detail()
         self._render_pending()
 
     def _dirty(self):
@@ -659,8 +669,7 @@ class JobsPage(QWidget):
             vals = [j.title, j.state,
                     (f"[{ascii_bar(j.frac, 18)}] {int(j.frac * 100)}%" if j.total else
                      (f"{fmt_int(j.files_seen)} ficheros" if j.files_seen else "")),
-                    (j.label + (f" · faltan {fmt_dur(j.eta, True)}" if j.eta and j.state == "activo" else "") +
-                     (f" · {j.message}" if j.message else "")), ""]
+                    self._detail_text(j), ""]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setData(Qt.ItemDataRole.UserRole, j.id)
@@ -673,7 +682,31 @@ class JobsPage(QWidget):
             if sel is not None and j.id == sel.id:
                 self.table.selectRow(i)
         self._update_buttons()
+        self._render_detail()
         self._render_pending()
+
+    @staticmethod
+    def _detail_text(j) -> str:
+        """Columna «detalle»: fichero en curso (solo el nombre) y lo que ya se mostraba."""
+        text = (j.label + (f" · faltan {fmt_dur(j.eta, True)}" if j.eta and j.state == "activo" else "") +
+                (f" · {j.message}" if j.message else ""))
+        if j.state != "activo" or not j.current:
+            return text
+        name = current_name(j.current)
+        return f"{name} · {text}" if text else name
+
+    def _render_detail(self):
+        """Panel «detalle»: el trabajo seleccionado o, si no hay, el primero en marcha."""
+        j = self._sel_job()
+        if j is None:
+            act = self.jobs.active()
+            j = act[0] if act else None
+        lines = job_detail_lines(j, time.time()) if j else []
+        if j is None:
+            lines = ["(ningún trabajo en marcha)"]
+        elif not lines:
+            lines = [f"{j.title} · {j.state}"]
+        self.detail.setText("\n".join(lines))
 
     def _update_buttons(self):
         """Cada botón, solo si tiene sentido para el trabajo seleccionado."""

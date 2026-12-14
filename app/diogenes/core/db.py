@@ -37,10 +37,30 @@ CREATE TABLE IF NOT EXISTS disks(
   scan_state TEXT DEFAULT '',
   file_count INTEGER DEFAULT 0, media_count INTEGER DEFAULT 0,
   total_size INTEGER DEFAULT 0, media_seconds REAL DEFAULT 0,
-  date_min TEXT, date_max TEXT, cameras TEXT
+  date_min TEXT, date_max TEXT, cameras TEXT,
+  closed INTEGER DEFAULT 0,
+  backup_offsite TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS disks_serial ON disks(serial);
 CREATE INDEX IF NOT EXISTS disks_uuid ON disks(uuid);
+
+CREATE TABLE IF NOT EXISTS backups(
+  id INTEGER PRIMARY KEY,
+  disk_id INTEGER NOT NULL,          -- disco A
+  uuid TEXT NOT NULL UNIQUE,         -- uuid del .diogenes_id de B
+  serial TEXT, label TEXT, fs TEXT, model TEXT,
+  total_bytes INTEGER, free_bytes INTEGER,
+  mirror_dir TEXT DEFAULT '',        -- '' = raíz de B; o 'Carpeta\' (con \ final)
+  added TEXT, last_seen TEXT, last_letter TEXT,
+  last_check TEXT,                   -- última comparación terminada (now_iso)
+  last_sync TEXT,                    -- última vez que quedó al día (comparación ok o copia sin fallos)
+  state TEXT DEFAULT '',             -- '' nunca comprobada | 'ok' | 'pending' | 'error'
+  missing_files INTEGER DEFAULT 0, missing_bytes INTEGER DEFAULT 0,   -- missing + changed de la última comparación
+  extra_files INTEGER DEFAULT 0,
+  trash_bytes INTEGER DEFAULT 0,     -- lo que ocupa .diogenes_backup\retirados
+  message TEXT DEFAULT ''            -- último error o aviso, en castellano
+);
+CREATE INDEX IF NOT EXISTS backups_disk ON backups(disk_id);
 
 CREATE TABLE IF NOT EXISTS folders(
   id INTEGER PRIMARY KEY,
@@ -192,11 +212,21 @@ def _connect(path: Path, schema: str, readonly: bool = False) -> sqlite3.Connect
 def catalog(readonly: bool = False) -> sqlite3.Connection:
     con = _connect(paths.CATALOG_DB, CATALOG_SCHEMA, readonly)
     if not readonly:
+        migrate_catalog(con)
         cur = con.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
         if cur is None:
             con.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('schema',?)", (str(SCHEMA_VERSION),))
     con.execute("PRAGMA foreign_keys=OFF")
     return con
+
+
+def migrate_catalog(con: sqlite3.Connection) -> None:
+    """Pone al día un catálogo creado con un esquema anterior. Es idempotente."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(disks)")}
+    if "closed" not in cols:
+        con.execute("ALTER TABLE disks ADD COLUMN closed INTEGER DEFAULT 0")
+    if "backup_offsite" not in cols:
+        con.execute("ALTER TABLE disks ADD COLUMN backup_offsite TEXT DEFAULT ''")
 
 
 def thumbs(readonly: bool = False) -> sqlite3.Connection:

@@ -10,14 +10,38 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 from .. import paths
 from ..core import componentes
+from ..core.util import fmt_int, fmt_missing, fmt_size
 
 KIND_LABEL = {"scan": "escaneo", "analyze": "miniaturas", "whisper": "transcripción", "visual": "búsqueda visual",
-              "componentes": "componentes"}
+              "componentes": "componentes", "mirror-check": "comprobar copia",
+              "mirror-copy": "completar copia", "mirror-verify": "verificar copia",
+              "mirror-empty-trash": "vaciar retirados"}
+MIRROR_KINDS = ("mirror-check", "mirror-copy", "mirror-verify", "mirror-empty-trash")
 # Qué componentes necesita cada tipo de trabajo para poder arrancar.
 KIND_FEATURE = {"scan": "scan", "analyze": "scan", "whisper": "whisper", "visual": "visual"}
 WAIT_COMPONENTS = "esperando a que se descarguen los componentes"
 FAILED_COMPONENTS = "faltan componentes: la descarga no terminó; reinténtala"
+MIRROR_WAIT = "conecta el disco y su copia"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+
+
+def _mirror_message(kind: str, ev: dict) -> str:
+    """Resumen en castellano del último evento de una operación de copia."""
+    if kind == "mirror-check":
+        if ev.get("state") == "ok":
+            return "todo al día"
+        return fmt_missing(ev.get('missing_files', 0), ev.get('missing_bytes', 0))
+    if kind == "mirror-copy":
+        text = (f"{fmt_int(ev.get('copied', 0))} copiados ({fmt_size(ev.get('copied_bytes', 0))}) · "
+                f"{fmt_int(ev.get('retired', 0))} retirados")
+        if ev.get("failed"):
+            text += f" · {fmt_int(ev['failed'])} fallidos"
+        return text
+    if kind == "mirror-verify":
+        return f"{fmt_int(ev.get('checked', 0))} comprobados · {fmt_int(ev.get('repaired', 0))} reparados"
+    if kind == "mirror-empty-trash":
+        return f"{fmt_size(ev.get('freed', 0))} liberados"
+    return ""
 
 
 @dataclass
@@ -37,11 +61,15 @@ class Job:
     mbps: float = 0.0
     eta: float | None = None
     current: str = ""
+    cur_done: float = 0
+    cur_total: float = 0
     message: str = ""
     started: float = 0.0
     log: list[str] = field(default_factory=list)
     proc: QProcess | None = None
     structure_only: bool = False
+    backup_id: int = 0
+    result: dict = field(default_factory=dict)
 
     @property
     def title(self) -> str:
@@ -58,6 +86,11 @@ class Job:
     @property
     def gpu(self) -> bool:
         return self.kind in ("whisper", "visual")
+
+    @property
+    def cur_frac(self) -> float | None:
+        """Avance dentro del fichero en curso; None si el trabajo no lo informa."""
+        return min(1.0, self.cur_done / self.cur_total) if self.cur_total > 0 else None
 
 
 class JobManager(QObject):
@@ -95,12 +128,13 @@ class JobManager(QObject):
         self._schedule()  # los que esperaban pasan a mostrar el aviso de fallo
 
     def add(self, kind: str, disk_id: int, disk_name: str, root: str | None = None, files=None,
-            structure_only: bool = False) -> Job | None:
+            structure_only: bool = False, backup_id: int = 0) -> Job | None:
         for j in self.jobs:
-            if (j.kind == kind and j.disk_id == disk_id and j.state in ("en cola", "activo", "pausado")
-                    and not files and not j.files):
+            if (j.kind == kind and j.disk_id == disk_id and j.backup_id == backup_id
+                    and j.state in ("en cola", "activo", "pausado") and not files and not j.files):
                 return j
-        j = Job(self._next, kind, disk_id, disk_name, root, list(files or []), structure_only=structure_only)
+        j = Job(self._next, kind, disk_id, disk_name, root, list(files or []), structure_only=structure_only,
+                backup_id=backup_id)
         self._next += 1
         self.jobs.append(j)
         self.changed.emit(j)
@@ -123,8 +157,36 @@ class JobManager(QObject):
         return [j for j in self.jobs if j.state in ("en cola", "activo", "pausado")]
 
     def busy_disk(self, disk_id: int) -> bool:
-        return any(j.disk_id == disk_id and j.state in ("activo", "pausado") and j.kind in ("scan", "analyze")
+        disk_kinds = ("scan", "analyze") + tuple(k for k in MIRROR_KINDS if k != "mirror-empty-trash")
+        return any(j.disk_id == disk_id and j.state in ("activo", "pausado") and j.kind in disk_kinds
                    for j in self.jobs)
+
+    def _mirror_can_start(self, j: Job) -> bool:
+        """El trabajo de copia necesita B conectado y, salvo vaciar retirados, también A."""
+        if self.state.backup_root(j.backup_id) is None:
+            return False
+        return j.kind == "mirror-empty-trash" or self.state.letter(j.disk_id) is not None
+
+    def _prepare_mirror(self, j: Job):
+        """Fija la raíz de A (vaciar retirados no la usa) y quita el aviso de conexión."""
+        if j.kind != "mirror-empty-trash":
+            j.root = self.state.letter(j.disk_id)
+        j.message = ""
+
+    def _disk_free_for(self, j: Job, scans: list[Job]) -> bool:
+        """Ningún trabajo en marcha ocupa el mismo disco que j; vaciar retirados no ocupa A."""
+        if j.kind == "mirror-empty-trash":
+            return True
+        return not any(s.disk_id == j.disk_id and s.kind != "mirror-empty-trash" for s in scans)
+
+    def _mirror_notice(self):
+        """Avisa en cola mientras falte A o B; el aviso se quita al poder arrancar."""
+        for j in self.jobs:
+            if j.kind in MIRROR_KINDS and j.state == "en cola":
+                if not self._mirror_can_start(j):
+                    j.message = MIRROR_WAIT
+                elif j.message == MIRROR_WAIT:
+                    j.message = ""
 
     def _components_pending(self) -> bool:
         return any(j.kind == "componentes" and j.state in ("en cola", "activo", "pausado") for j in self.jobs)
@@ -163,6 +225,7 @@ class JobManager(QObject):
         for j in self.jobs:
             if j.state == "en cola" and j.message in (WAIT_COMPONENTS, FAILED_COMPONENTS) and id(j) not in blocked:
                 j.message = ""
+        self._mirror_notice()
         running = [j for j in self.jobs if j.state in ("activo", "pausado") and j.kind != "componentes"]
         max_par = int(self.state.settings["max_parallel"] or 1)
         if len(running) >= max_par:
@@ -173,6 +236,12 @@ class JobManager(QObject):
                 if j.state != "en cola" or id(j) in blocked:
                     continue
                 if j.kind == "visual":
+                    self._start(j)
+                    return
+                if j.kind in MIRROR_KINDS:
+                    if not self._mirror_can_start(j):
+                        continue
+                    self._prepare_mirror(j)
                     self._start(j)
                     return
                 l = self.state.letter(j.disk_id)
@@ -195,17 +264,23 @@ class JobManager(QObject):
                     if not l:
                         continue
                     j.root = l
-                if any(s.disk_id == j.disk_id for s in scans) and j.kind == "whisper":
+                if j.kind == "whisper" and any(s.disk_id == j.disk_id and s.kind != "mirror-empty-trash"
+                                                for s in scans):
                     continue
                 self._start(j)
                 gpus.append(j)
             else:
-                if len(scans) >= 2 or any(s.disk_id == j.disk_id for s in scans):
+                if j.kind in MIRROR_KINDS and not self._mirror_can_start(j):
                     continue
-                l = self.state.letter(j.disk_id)
-                if not l:
+                if len(scans) >= 2 or not self._disk_free_for(j, scans):
                     continue
-                j.root = l
+                if j.kind in MIRROR_KINDS:
+                    self._prepare_mirror(j)
+                else:
+                    l = self.state.letter(j.disk_id)
+                    if not l:
+                        continue
+                    j.root = l
                 self._start(j)
                 scans.append(j)
 
@@ -219,6 +294,8 @@ class JobManager(QObject):
             args = ["-u", "-m", "diogenes", "worker", j.kind, "--disk", str(j.disk_id), "--threads", str(threads)]
             if j.root:
                 args += ["--root", j.root]
+            if j.kind in MIRROR_KINDS:
+                args += ["--backup", str(j.backup_id)]
             if j.files:
                 args += ["--files", ",".join(map(str, j.files))]
             if j.structure_only:
@@ -302,6 +379,8 @@ class JobManager(QObject):
             j.label = ev.get("label", "")
             j.total = ev.get("total", 0) or 0
             j.done = 0
+            j.cur_done = 0
+            j.cur_total = 0
         elif e == "progress":
             if "files" in ev:
                 j.files_seen = ev["files"]
@@ -310,6 +389,8 @@ class JobManager(QObject):
             j.mbps = ev.get("mbps", 0) or 0
             j.eta = ev.get("eta")
             j.current = ev.get("current", "")
+            j.cur_done = ev.get("cur_done", 0) or 0
+            j.cur_total = ev.get("cur_total", 0) or 0
         elif e == "phase_done":
             j.message = (f"{ev.get('files', 0)} ficheros · {ev.get('new', 0)} nuevos · "
                          f"{ev.get('changed', 0)} cambiados · {ev.get('removed', 0)} borrados")
@@ -342,6 +423,10 @@ class JobManager(QObject):
             j.message = f"disco reconectado ({ev.get('root', '')}) · seguimos"
         elif e == "batch":
             self.state.files_changed.emit(ev.get("ids", []))
+        elif e == "mirror":
+            j.result = ev
+            j.message = _mirror_message(j.kind, ev)
+            self.state.catalog_changed.emit()
         self.changed.emit(j)
 
     # ------------------------------------------------------------------

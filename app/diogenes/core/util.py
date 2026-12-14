@@ -56,6 +56,13 @@ def fmt_hours(sec: float | None) -> str:
     return f"{h:.1f} h".replace(".", ",")
 
 
+def fmt_missing(n: int | None, size: int | None) -> str:
+    """«falta 1 fichero (20 B)» / «faltan 1.234 ficheros (320,0 GB)»."""
+    n = int(n or 0)
+    return (f"falta{'' if n == 1 else 'n'} {fmt_int(n)} fichero{'' if n == 1 else 's'} "
+            f"({fmt_size(size or 0)})")
+
+
 def fmt_int(n: int | None) -> str:
     if n is None:
         return "0"

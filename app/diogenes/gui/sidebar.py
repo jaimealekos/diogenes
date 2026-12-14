@@ -8,8 +8,10 @@ from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (QInputDialog, QMenu, QMessageBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget, QAbstractItemView)
 
+from ..core.backup_status import disk_backup_status
 from ..core.util import fmt_hours, fmt_int, fmt_size
 from . import skin as S
+from .backup_dialogs import backups_by_disk
 from .common import button, head
 from .lamina import PlatePanel
 from .disk_tasks import task_view
@@ -33,8 +35,8 @@ class CollectionTree(QTreeWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.setColumnWidth(0, max(80, self.viewport().width() - 52))
-        self.setColumnWidth(1, 50)
+        self.setColumnWidth(0, max(80, self.viewport().width() - 66))
+        self.setColumnWidth(1, 64)
 
 
 class Sidebar(QWidget):
@@ -44,6 +46,7 @@ class Sidebar(QWidget):
     add_disk_requested = Signal()
     disk_sheet_requested = Signal(int)
     rescan_requested = Signal(int)
+    backup_requested = Signal(int)
 
     def __init__(self, state, jobs, parent=None):
         super().__init__(parent)
@@ -81,6 +84,8 @@ class Sidebar(QWidget):
         allit.setData(0, ROLE_KIND, "all")
         allit.setForeground(0, QBrush(sk.c("dim")))
         self.tree.addTopLevelItem(allit)
+        backups = backups_by_disk(lib)
+        now = datetime.now()
         for c in lib.collections():
             ci = QTreeWidgetItem([c['name'], ""])
             ci.setData(0, ROLE_KIND, "col")
@@ -94,20 +99,35 @@ class Sidebar(QWidget):
             disks = lib.disks(c["id"])
             for d in disks:
                 on = d["id"] in self.state.connected
+                via = self.state.via_backup(d["id"])
+                closed = bool(d["closed"])
+                status = disk_backup_status(d, backups.get(d["id"], []), now)
                 text = f"   {d['name']}"
-                di = QTreeWidgetItem([text, self._cap(d)])
+                di = QTreeWidgetItem([text, f"{status.glyph} {self._cap(d)}"])
                 di.setData(0, ROLE_KIND, "disk")
                 di.setData(0, ROLE_ID, d["id"])
-                di.setForeground(0, QBrush(sk.c("fg") if on else sk.c("dim")))
-                di.setForeground(1, QBrush(sk.c("dim")))
+                di.setForeground(0, QBrush(sk.c("fg") if (on or via) else sk.c("dim")))
+                if via:
+                    font = di.font(0)
+                    font.setItalic(True)
+                    di.setFont(0, font)
+                warn = self._stale_days(d)
+                marks = {"none": "dim", "ok": "accent", "stale": "accent2", "error": "danger"}
+                col1 = sk.c("accent2") if status.mark == "none" and warn and warn > 730 and not on \
+                    else sk.c(marks.get(status.mark, "dim"))
+                di.setForeground(1, QBrush(col1))
                 di.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 tip = [d["name"], f"etiqueta: {d['label'] or '—'} · {d['fs'] or ''}",
                        f"{fmt_int(d['file_count'])} ficheros · {fmt_size(d['total_size'])} · {fmt_hours(d['media_seconds'])}",
                        f"conectado en {self.state.letter(d['id'])}" if on else f"visto por última vez: {d['last_seen'] or '—'}"]
-                warn = self._stale_days(d)
+                tip.append(status.text)
                 if warn and warn > 730 and not on:
                     tip.append(f"⚠ lleva {warn // 365} años sin conectarse")
-                    di.setForeground(1, QBrush(sk.c("accent2")))
+                if via:
+                    root = self.state.source_root(d["id"]) or ""
+                    tip.append(f"accesible desde su copia en {root[:2]}")
+                if closed:
+                    tip.append("disco completado")
                 di.setToolTip(0, "\n".join(tip))
                 ci.addChild(di)
             ci.setExpanded(c["id"] not in self.state.settings["collapsed_collections"])
@@ -151,6 +171,9 @@ class Sidebar(QWidget):
     def _clicked(self, it, col):
         k = it.data(0, ROLE_KIND)
         if k == "disk":
+            if col == 1:
+                self.backup_requested.emit(it.data(0, ROLE_ID))
+                return
             self.disk_selected.emit(it.data(0, ROLE_ID))
         elif k == "col":
             self._toggle(it)
@@ -195,6 +218,16 @@ class Sidebar(QWidget):
             a = m.addAction("re-escanear cambios", lambda: self.rescan_requested.emit(did))
             scan = task_view("scan", lib.disk_pending(did), on, did, self.jobs.jobs)
             a.setEnabled(scan.action is not None)
+            m.addSeparator()
+            m.addAction("copia de seguridad…", lambda: self.backup_requested.emit(did))
+            if lib.disk(did)["closed"]:
+                m.addAction("marcar como no completado", lambda: self._set_closed(did, False))
+            else:
+                m.addAction("marcar como completado", lambda: self._set_closed(did, True))
+            if lib.disk(did)["backup_offsite"]:
+                m.addAction("quitar marca de copia fuera de casa", lambda: self._set_offsite(did, False))
+            else:
+                m.addAction("marcar copia fuera de casa", lambda: self._set_offsite(did, True))
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _new_collection(self):
@@ -225,4 +258,12 @@ class Sidebar(QWidget):
 
     def _move_disk(self, did, cid):
         self.state.lib.update_disk(did, collection_id=cid)
+        self.state.catalog_changed.emit()
+
+    def _set_closed(self, did, closed):
+        self.state.lib.set_closed(did, closed)
+        self.state.catalog_changed.emit()
+
+    def _set_offsite(self, did, on):
+        self.state.lib.set_backup_offsite(did, on)
         self.state.catalog_changed.emit()

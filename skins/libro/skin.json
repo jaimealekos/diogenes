@@ -121,6 +121,21 @@
       "L14",
       "XIV",
       "Junto al reloj de sol"
+    ],
+    "calaveras": [
+      "L15",
+      "XV",
+      "Compara dos calaveras"
+    ],
+    "faroles": [
+      "L16",
+      "XVI",
+      "Enciende un farol con el suyo"
+    ],
+    "monedas": [
+      "L17",
+      "XVII",
+      "Examina monedas en la mesa de cambista"
     ]
   }
 }

@@ -3,6 +3,7 @@ de control data/locks/ctl_<pid>.cmd. No se usa stdin: en Windows, un hilo bloque
 impide crear procesos hijos (ffmpeg/ffprobe) y el trabajo se congela.
 
   python -m diogenes worker scan --disk 3 --root G:
+  python -m diogenes worker mirror-copy --disk 3 --root G: --backup 1
   python -m diogenes worker whisper --disk 3 --root G:
   python -m diogenes worker visual --disk 3
   python -m diogenes worker visual-server
@@ -78,6 +79,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("job")
     ap.add_argument("--disk", type=int)
     ap.add_argument("--root")
+    ap.add_argument("--backup", type=int)
     ap.add_argument("--threads", type=int, default=3)
     ap.add_argument("--structure-only", action="store_true")
     ap.add_argument("--files", default="")
@@ -104,12 +106,29 @@ def main(argv: list[str]) -> int:
         pass
     if a.job != "visual-server":
         threading.Thread(target=_control_poller, args=(ctl, not a.detached), daemon=True).start()
-    lock = None
+    if a.job.startswith("mirror-"):
+        missing = []
+        if a.job != "mirror-empty-trash" and a.disk is None:
+            missing.append("--disk")
+        if a.backup is None:
+            missing.append("--backup")
+        if missing:
+            emit({"ev": "error", "msg": f"faltan argumentos para {a.job}: {', '.join(missing)}"})
+            return 2
+    locks = []
     if a.job in ("scan", "analyze", "whisper", "visual") and a.disk:
         from ..core.locks import DiskLock
-        lock = DiskLock(a.disk, "gpu" if a.job in ("whisper", "visual") else "disk")
-        if not lock.acquire():
+        locks.append(DiskLock(a.disk, "gpu" if a.job in ("whisper", "visual") else "disk"))
+    elif a.job.startswith("mirror-"):
+        from ..core.locks import DiskLock
+        if a.job != "mirror-empty-trash":
+            locks.append(DiskLock(a.disk, "disk"))
+        locks.append(DiskLock(a.backup, "backup"))
+    for lk in locks:
+        if not lk.acquire():
             emit({"ev": "error", "msg": "Ese disco ya se está procesando en otro proceso de Diogenes."})
+            for held in locks:
+                held.release()
             return 3
     try:
         if a.job == "scan":
@@ -123,6 +142,9 @@ def main(argv: list[str]) -> int:
             analyze_pending(con, a.disk, root, emit, ctl, a.threads)
             compute_stats(con, a.disk)
             emit({"ev": "stopped"} if ctl.stop else {"ev": "done"})
+        elif a.job.startswith("mirror-"):
+            from ..core import mirror_job
+            return mirror_job.run(a.job.removeprefix("mirror-"), a.backup, a.root or "", emit, ctl)
         elif a.job == "whisper":
             from ..core.ai import whisper_disk
             whisper_disk(a.disk, a.root, emit, ctl, [int(x) for x in a.files.split(",") if x])
@@ -142,6 +164,6 @@ def main(argv: list[str]) -> int:
         emit({"ev": "error", "msg": str(ex), "trace": traceback.format_exc()})
         return 1
     finally:
-        if lock:
-            lock.release()
+        for lk in locks:
+            lk.release()
     return 0

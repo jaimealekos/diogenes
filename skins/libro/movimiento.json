@@ -23,7 +23,7 @@
     {"type": "sway", "name": "cipreses", "gain": 1.4, "box": [425, 160, 490, 340], "amp": 1.6, "speed": 0.7, "anchor": 340, "seed": 4},
     {"type": "sway", "name": "hojas", "box": [0, 0, 330, 190], "amp": 1.5, "speed": 0.6, "anchor": null, "seed": 2},
     {"type": "sway", "name": "matorrales", "box": [380, 255, 520, 365], "amp": 1.2, "speed": 0.7, "anchor": 365, "seed": 7},
-    {"type": "birds", "name": "pájaros", "box": [150, 0, 744, 185], "every": 4, "behind": [], "sky": [[150, 0], [744, 0], [744, 185], [150, 185]], "lum": 162}
+    {"type": "birds", "name": "pájaros", "box": [150, 0, 744, 185], "every": 4, "behind": [], "sky": [[150, 0], [744, 0], [744, 185], [150, 185]], "lum": 115}
   ],
   "L06": [
     {"type": "sway", "name": "manto", "gain": 0.8, "box": [300, 700, 600, 960], "amp": 1.5, "speed": 0.6, "anchor": 700, "seed": 6},
@@ -69,5 +69,17 @@
     {"type": "motes", "name": "motas", "box": [0, 380, 600, 1000], "n": 90, "alpha": 1.2, "size": 1.5},
     {"type": "gnomon", "name": "sombra", "box": [520, 556, 744, 650], "center": [633, 603], "rx": 110, "ry": 44,
      "painted": [[633, 604], [660, 593], [704, 594], [730, 633], [700, 626], [646, 613]]}
+  ],
+  "L15": [
+    {"type": "sway", "name": "ciprés", "gain": 1.5, "box": [40, 0, 200, 300], "amp": 1.5, "speed": 0.6, "anchor": 300, "seed": 4},
+    {"type": "birds", "name": "pájaros", "gain": 1.55, "box": [0, 30, 744, 190], "every": 5, "behind": [[[96, 0], [154, 0], [162, 40], [168, 80], [178, 130], [192, 180], [200, 230], [200, 320], [30, 320], [36, 200], [44, 140], [56, 90], [74, 50]], [[224, 320], [222, 220], [230, 185], [250, 158], [280, 136], [315, 124], [350, 126], [382, 140], [408, 162], [424, 190], [432, 220], [434, 320]]], "sky": [[0, 0], [744, 0], [744, 230], [0, 230]]}
+  ],
+  "L16": [
+    {"type": "flame", "name": "llama", "gain": 0.5, "box": [200, 600, 280, 680], "center": [240, 640], "floor": null, "halo": 60, "glow": 0.8},
+    {"type": "flame", "name": "llama de la varilla", "gain": 0.5, "box": [592, 472, 612, 494], "center": [602, 484], "floor": null, "halo": 35, "glow": 0.6},
+    {"type": "sway", "name": "manto", "gain": 1.5, "box": [130, 750, 500, 940], "amp": 1.5, "speed": 0.55, "anchor": 750, "seed": 6}
+  ],
+  "L17": [
+    {"type": "motes", "name": "motas", "box": [0, 0, 744, 1116], "n": 60, "alpha": 0.9, "size": 1.3}
   ]
 }

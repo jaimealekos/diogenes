@@ -33,6 +33,7 @@ class Volume:
     vendor: str = ""
     product: str = ""
     uuid: str | None = None   # contenido de .diogenes_id si existe
+    copy_of: str | None = None  # "copia_de" de .diogenes_id: es copia del disco con ese uuid
     is_system: bool = False
     extra: dict = field(default_factory=dict)
 
@@ -87,25 +88,35 @@ def _bus_info(letter: str) -> tuple[str, str, str]:
         _k32.CloseHandle(wintypes.HANDLE(h))
 
 
-def read_id_file(root: str) -> str | None:
+def read_id_info(root: str) -> dict | None:
+    """Contenido del .diogenes_id, o None si no existe o no se puede leer."""
     try:
         with open(os.path.join(root, ID_FILE), "r", encoding="utf-8") as f:
             data = json.load(f)
-        return data.get("uuid")
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
 
 
-def write_id_file(root: str, disk_uuid: str | None = None, name: str = "") -> str | None:
+def read_id_file(root: str) -> str | None:
+    info = read_id_info(root)
+    return info.get("uuid") if info else None
+
+
+def write_id_file(root: str, disk_uuid: str | None = None, name: str = "",
+                  copy_of: str | None = None) -> str | None:
     """Escribe el fichero de identidad oculto. Devuelve el uuid o None si no se pudo."""
     disk_uuid = disk_uuid or uuidlib.uuid4().hex
+    data = {"uuid": disk_uuid, "catalogo": "Diogenes", "nombre": name, "creado": now_iso()}
+    if copy_of is not None:
+        data["rol"] = "copia"
+        data["copia_de"] = copy_of
     p = os.path.join(root, ID_FILE)
     try:
         if os.path.exists(p):
             _k32.SetFileAttributesW(p, 0x80)  # normal, para poder sobrescribir
         with open(p, "w", encoding="utf-8") as f:
-            json.dump({"uuid": disk_uuid, "catalogo": "Diogenes", "nombre": name, "creado": now_iso()}, f,
-                      ensure_ascii=False)
+            json.dump(data, f, ensure_ascii=False)
         _k32.SetFileAttributesW(p, 0x02)  # oculto
         return disk_uuid
     except Exception:
@@ -145,7 +156,10 @@ def list_volumes(with_bus: bool = True) -> list[Volume]:
                     v.bus, v.vendor, v.product = _bus_info(letter)
                 except Exception:
                     pass
-            v.uuid = read_id_file(root)
+            info = read_id_info(root)
+            if info:
+                v.uuid = info.get("uuid")
+                v.copy_of = info.get("copia_de")
             out.append(v)
     finally:
         _k32.SetErrorMode(old)

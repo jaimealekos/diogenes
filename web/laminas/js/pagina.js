@@ -1,4 +1,4 @@
-// Página del storyboard: panel con el guion, tabla y galería de las catorce láminas.
+// Página del storyboard: panel con el guion, tabla y galería de las diecisiete láminas.
 // Reproduce el panel de Diogenes: fundido al cambiar de lámina, cámara que se acerca y se
 // aleja muy despacio y, en los trabajos con avance, la lámina que se imprime de arriba abajo.
 

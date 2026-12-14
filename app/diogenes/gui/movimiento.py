@@ -112,6 +112,8 @@ def wedge(cx, cy, r, a0, a1) -> QPainterPath:
 
 # ───────────────────────── efectos
 
+MOTE_LIGHT = 100   # sobre fondo más claro que esto la mota es de tinta; si no, de papel
+
 class Effect:
     """Base: `prepare` ve la lámina original (puede retocarla); `rescale` se adapta a la escala de
     trabajo; los de deformación implementan `displace`, los pintados `paint` (coordenadas de la
@@ -246,6 +248,7 @@ class Flame(WarpEffect):
 class Stars(Effect):
     """Estrellas: se detectan solas (puntos claros sobre cielo oscuro) y titilan a su ritmo."""
     RING, MIN_GAP = 6, 10
+    STAR_MIN, RING_MAX = 168, 100       # estrella: punto claro con entorno oscuro (láminas igualadas)
 
     def __init__(self, cfg):
         super().__init__(cfg)
@@ -258,7 +261,7 @@ class Stars(Effect):
         ys, xs = np.mgrid[y0 + R:y1 - R, x0 + R:x1 - R]
         v = lum[ys, xs]
         ring = (lum[ys, xs - R] + lum[ys, xs + R] + lum[ys - R, xs] + lum[ys + R, xs]) / 4
-        ok = (v >= 200) & (ring <= 150)
+        ok = (v >= self.STAR_MIN) & (ring <= self.RING_MAX)
         for a, b, c, e in self.exclude:
             ok &= ~((xs >= a) & (xs < c) & (ys >= b) & (ys < e))
         found = []
@@ -336,7 +339,7 @@ class Motes(Effect):
             x = x0 + (mx - x0 + t * 4 * v + 6 * noise(t * 0.3, s)) % w
             y = y0 + (my - y0 - t * 2.5 * v + 5 * noise(t * 0.25, s + 4)) % h
             a = min(1.0, k * self.alpha * (0.5 + 0.5 * math.sin(t * v * 1.7 + s)) * win(y, y0, y1) * win(x, x0, x1))
-            light = lum[min(int(y), lum.shape[0] - 1), min(int(x), lum.shape[1] - 1)] > 150
+            light = lum[min(int(y), lum.shape[0] - 1), min(int(x), lum.shape[1] - 1)] > MOTE_LIGHT
             p.setBrush(rgba(INK, a * 0.85) if light else rgba((252, 246, 230), a))
             p.drawEllipse(QPointF(x, y), r, r)
 

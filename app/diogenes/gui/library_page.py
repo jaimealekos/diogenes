@@ -535,14 +535,14 @@ class LibraryPage(QWidget):
         if e[0] == "folder":
             f = e[1]
             m.addAction("explorar", lambda: self.explore(f["id"]))
-            if self.state.letter(f["disk_id"]):
+            if self.state.source_root(f["disk_id"]) is not None:
                 m.addAction("abrir en Windows", lambda: self.state.reveal(folder_row=f))
             m.addAction("buscar todo lo de esta carpeta", lambda: self.run_query(f'"{f["name"]}" --tipo todo'))
             m.exec(v.viewport().mapToGlobal(pos))
             return
         ids = self.selected_file_ids()
         r = self.model.file_row(idx.row())
-        on = self.state.letter(r["disk_id"]) is not None
+        on = self.state.source_root(r["disk_id"]) is not None
         a = m.addAction("reproducir / abrir", lambda: self.state.open_file(r))
         a.setEnabled(on)
         a = m.addAction("mostrar en carpeta de Windows", lambda: self.state.reveal(row=r))
@@ -587,7 +587,8 @@ class LibraryPage(QWidget):
         for i in ids:
             r = rows.get(i)
             if r:
-                lines.append((self.state.letter(r["disk_id"]) or r["disk_name"]) + "\\" + r["path"])
+                root = self.state.source_root(r["disk_id"])
+                lines.append((root + r["path"]) if root else (r["disk_name"] + "\\" + r["path"]))
         QGuiApplication.clipboard().setText("\n".join(lines))
 
     # ------------------------------------------------------------------ búsquedas guardadas / exportar

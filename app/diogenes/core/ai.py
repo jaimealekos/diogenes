@@ -20,6 +20,8 @@ HALLUCINATIONS = re.compile(
     r"amara\.org|subt[ií]tulos (realizados|por)|gracias por ver|suscr[ií]bete|www\.|\.com\b|"
     r"transcripci[oó]n (realizada|hecha)|¡?gracias!?$|^\s*\.+\s*$|♪", re.IGNORECASE)
 
+PROGRESS_EVERY = 0.5           # segundos entre avisos del avance dentro del fichero (Whisper)
+
 
 def _add_cuda_dlls():
     """cuBLAS/cuDNN vienen dentro de torch/lib: los compartimos con CTranslate2."""
@@ -95,6 +97,8 @@ def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None 
             return
         segs_out = []
         state = 2
+        dur = r["duration"] or 0
+        last_cur = 0.0
         try:
             try:
                 audio = load_audio(dr.root + r["path"])
@@ -117,6 +121,15 @@ def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None 
                 if s.no_speech_prob > 0.7 and s.avg_logprob < -0.9:
                     continue
                 segs_out.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": txt})
+                now = time.time()
+                if dur > 0 and now - last_cur >= PROGRESS_EVERY:
+                    last_cur = now
+                    secs_now = secs_done + min(s.end, dur)
+                    el = now - t0
+                    speed = secs_now / el if el > 0 else 0
+                    emit({"ev": "progress", "done": i, "total": total, "current": r["path"], "mbps": speed,
+                          "eta": (secs_total - secs_now) / speed if speed > 0 else None,
+                          "cur_done": min(s.end, dur), "cur_total": dur})
             words = sum(len(s["text"].split()) for s in segs_out)
             state = 1 if words >= 3 else 2
             detected = getattr(info, "language", lang)

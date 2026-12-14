@@ -56,7 +56,12 @@ class Library:
         return self.con.execute("SELECT * FROM disks WHERE id=?", (did,)).fetchone()
 
     def find_disk_for_volume(self, vol) -> sqlite3.Row | None:
+        # Una copia clonada sector a sector tiene el mismo serial que A: no debe confundirse.
+        if getattr(vol, "copy_of", None) is not None:
+            return None
         if vol.uuid:
+            if self.con.execute("SELECT 1 FROM backups WHERE uuid=?", (vol.uuid,)).fetchone():
+                return None
             r = self.con.execute("SELECT * FROM disks WHERE uuid=?", (vol.uuid,)).fetchone()
             if r:
                 return r
@@ -99,6 +104,7 @@ class Library:
                              (did,))
             self.con.execute("DELETE FROM files WHERE disk_id=?", (did,))
             self.con.execute("DELETE FROM folders WHERE disk_id=?", (did,))
+            self.con.execute("DELETE FROM backups WHERE disk_id=?", (did,))
             self.con.execute("DELETE FROM disks WHERE id=?", (did,))
         with db.Tx(self.thc):
             for i in range(0, len(ids), 500):
@@ -137,6 +143,71 @@ class Library:
             f"SUM(CASE WHEN nthumbs>0 AND emb_state=0 AND kind IN ({VISUAL_KINDS_SQL}) THEN 1 ELSE 0 END) emb "
             "FROM files WHERE disk_id=?", (did,)).fetchone()
         return {"probe": r["pend"] or 0, "whisper": r["tr"] or 0, "visual": r["emb"] or 0}
+
+    # ------------------------------------------------------------------ copias
+    def backups(self, disk_id: int | None = None) -> list[sqlite3.Row]:
+        if disk_id is None:
+            return self.con.execute("SELECT * FROM backups ORDER BY id").fetchall()
+        return self.con.execute("SELECT * FROM backups WHERE disk_id=? ORDER BY id", (disk_id,)).fetchall()
+
+    def backup(self, bid: int) -> sqlite3.Row | None:
+        return self.con.execute("SELECT * FROM backups WHERE id=?", (bid,)).fetchone()
+
+    def backup_by_uuid(self, uuid: str) -> sqlite3.Row | None:
+        return self.con.execute("SELECT * FROM backups WHERE uuid=?", (uuid,)).fetchone()
+
+    def add_backup(self, disk_id: int, vol, disk_uuid: str, mirror_dir: str = "") -> int:
+        if self.backup_by_uuid(disk_uuid):
+            raise ValueError(f"el uuid {disk_uuid} ya está registrado como copia")
+        if self.con.execute("SELECT 1 FROM disks WHERE uuid=?", (disk_uuid,)).fetchone():
+            raise ValueError(f"el uuid {disk_uuid} es el de un disco")
+        mirror_dir = (mirror_dir or "").strip()
+        if mirror_dir and not mirror_dir.endswith("\\"):
+            mirror_dir += "\\"
+        now = now_iso()
+        return self.con.execute(
+            "INSERT INTO backups(disk_id,uuid,serial,label,fs,model,total_bytes,free_bytes,mirror_dir,"
+            "added,last_seen,last_letter) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (disk_id, disk_uuid, vol.serial, vol.label, vol.fs, vol.model, vol.total, vol.free,
+             mirror_dir, now, now, vol.letter)).lastrowid
+
+    def update_backup(self, bid: int, **fields) -> None:
+        if not fields:
+            return
+        cols = {r["name"] for r in self.con.execute("PRAGMA table_info(backups)")}
+        bad = sorted(set(fields) - cols)
+        if bad:
+            raise ValueError(f"columnas desconocidas en backups: {', '.join(bad)}")
+        sets = ", ".join(f"{k}=?" for k in fields)
+        self.con.execute(f"UPDATE backups SET {sets} WHERE id=?", list(fields.values()) + [bid])
+
+    def touch_backup(self, bid: int, vol) -> None:
+        self.con.execute("UPDATE backups SET last_seen=?, last_letter=?, free_bytes=?, total_bytes=? WHERE id=?",
+                         (now_iso(), vol.letter, vol.free, vol.total, bid))
+
+    def remove_backup(self, bid: int) -> None:
+        self.con.execute("DELETE FROM backups WHERE id=?", (bid,))
+
+    def promote_backup(self, bid: int, vol, new_uuid: str) -> None:
+        row = self.backup(bid)
+        if row is None:
+            raise ValueError(f"no existe la copia {bid}")
+        if (row["mirror_dir"] or "") != "":
+            raise ValueError("la copia guarda solo una carpeta, no el disco entero")
+        with db.Tx(self.con):
+            self.con.execute(
+                "UPDATE disks SET uuid=?, serial=?, label=?, fs=?, model=?, total_bytes=?, free_bytes=?, "
+                "last_letter=?, last_seen=? WHERE id=?",
+                (new_uuid, vol.serial, vol.label, vol.fs, vol.model, vol.total, vol.free, vol.letter,
+                 now_iso(), row["disk_id"]))
+            self.con.execute("DELETE FROM backups WHERE id=?", (bid,))
+
+    def set_closed(self, did: int, closed: bool) -> None:
+        self.con.execute("UPDATE disks SET closed=? WHERE id=?", (int(bool(closed)), did))
+
+    def set_backup_offsite(self, did: int, on: bool) -> None:
+        """Marca a mano que el disco tiene una copia correcta guardada fuera (vacío = sin marca)."""
+        self.con.execute("UPDATE disks SET backup_offsite=? WHERE id=?", (now_iso() if on else "", did))
 
     # ------------------------------------------------------------------ totales
     def totals(self) -> dict:

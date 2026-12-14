@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
@@ -11,13 +12,16 @@ from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, Q
 
 from .. import __version__, paths
 from ..core import backup, componentes, drives
-from ..core.util import fmt_hours, fmt_int, fmt_size
+from ..core.backup_status import disk_backup_status, library_summary
+from ..core.util import fmt_hours, fmt_int, fmt_missing, fmt_size
 from . import export as EX
 from . import skin as S
+from .backup_dialogs import AssignBackupDialog, backups_by_disk
 from .common import Toast, html_escape, thumbs
 from .dialogs import AddDiskDialog, DiskSheet, SettingsDialog
 from .info import InfoPanel
-from .jobs import JobManager
+from .job_detail import job_detail_lines, short_name
+from .jobs import JobManager, MIRROR_KINDS
 from .library_page import LibraryPage
 from .pages import BasketsPage, JobsPage, JornadasPage, TagsPage
 from .sidebar import Sidebar
@@ -32,6 +36,7 @@ class MainWindow(QMainWindow):
         self.state = AppState()
         self.lib = self.state.lib
         self.jobs = JobManager(self.state, self)
+        self._reminded: set[int] = set()
         self.setWindowTitle(f"Diogenes {__version__}")
         self.setWindowIcon(sk.app_icon())
         self.resize(1500, 920)
@@ -144,11 +149,13 @@ class MainWindow(QMainWindow):
         self.sidebar.add_disk_requested.connect(self.add_disk)
         self.sidebar.disk_sheet_requested.connect(self.disk_sheet)
         self.sidebar.rescan_requested.connect(self.rescan)
+        self.sidebar.backup_requested.connect(self._backup_requested)
         self.state.search_requested.connect(self._search_from)
         self.state.open_folder_requested.connect(self._open_folder)
         self.state.catalog_changed.connect(self.update_status)
         self.state.connected_changed.connect(self._on_connected)
         self.state.volume_appeared.connect(self._volume_appeared)
+        self.state.backup_pair_ready.connect(self._backup_pair_ready)
         self.jobs.changed.connect(lambda j: self._update_right())
         self.jobs.finished.connect(self._job_finished)
         self.jobs.components_error.connect(lambda msg: self.toast(f"No se pudieron comprobar los componentes: {msg}"))
@@ -241,11 +248,16 @@ class MainWindow(QMainWindow):
         t = self.lib.totals()
         b = lambda v: f'<b style="color:{sk.hex("fg_strong")}">{v}</b>'
         sep = f' <span style="color:{sk.hex("dd")}">│</span> '
-        self.stat_lab.setText(
+        text = (
             f'{b(t["disks"])} disco{"s" if t["disks"] != 1 else ""} · {b(t["collections"])} '
             f'colecci{"ones" if t["collections"] != 1 else "ón"}' + sep +
             f'{b(fmt_int(t["files"]))} ficheros' + sep +
             f'{b(fmt_size(t["size"]))} · {b(fmt_hours(t["secs"]))} de material')
+        grouped = backups_by_disk(self.lib)
+        summary = library_summary(self.lib.disks(), grouped, datetime.now())
+        if summary.text:
+            text += sep + f'<span style="color:{sk.hex("accent2")}">{summary.text}</span>'
+        self.stat_lab.setText(text)
         self._update_right()
         self._on_connected()
 
@@ -256,14 +268,19 @@ class MainWindow(QMainWindow):
             j = act[0]
             more = f" (+{len(act) - 1})" if len(act) > 1 else ""
             pct = f" {int(j.frac * 100)}%" if j.total else ""
-            self.right_lab.setText(f'<span style="color:{sk.hex("accent2")}">⚙ {html_escape(j.title)}{pct}{more}</span>')
+            cur = f" · {html_escape(short_name(j.current))}" if j.current else ""
+            cur_pct = f" {int(j.cur_frac * 100)} %" if j.cur_frac is not None else ""
+            self.right_lab.setText(f'<span style="color:{sk.hex("accent2")}">⚙ {html_escape(j.title)}{pct}'
+                                   f'{cur}{cur_pct}{more}</span>')
+            self.right_lab.setToolTip("\n".join(job_detail_lines(j, time.time())))
         else:
             self.right_lab.setText(f'<span style="color:{sk.hex("dim")}">índice ok</span>')
+            self.right_lab.setToolTip("")
 
     def _on_connected(self):
         sk = S.current()
         n = len(self.state.connected)
-        unknown = [v for v in self.state.volumes if v.external and not self.lib.find_disk_for_volume(v)]
+        unknown = self.state.unknown_volumes()
         txt = (f'<span style="color:{sk.hex("accent")}">● <b>{n}</b> disco{"s" if n != 1 else ""} conectado'
                f'{"s" if n != 1 else ""}</span>')
         if unknown:
@@ -272,12 +289,16 @@ class MainWindow(QMainWindow):
         self.jobs.retry_waiting()
         for did, v in self.state.connected.items():
             self.lib.touch_disk(did, v)
+        for bid, v in self.state.backups_connected.items():
+            self.lib.touch_backup(bid, v)
 
     def _periodic(self):
         if self.jobs.active():
             self.update_status()
         for did, v in self.state.connected.items():
             self.lib.touch_disk(did, v)
+        for bid, v in self.state.backups_connected.items():
+            self.lib.touch_backup(bid, v)
 
     def _welcome(self):
         sk = S.current()
@@ -295,6 +316,17 @@ class MainWindow(QMainWindow):
                 gone = 1e9
             if gone < 180:
                 return
+            backups = self.lib.backups(disk["id"])
+            status = disk_backup_status(disk, backups, datetime.now())
+            backup_on = any(self.state.backups_connected.get(b["id"]) is not None for b in backups)
+            reminded = ""   # texto del recordatorio, si toca: sustituye al saludo del disco
+            if status.remind and not backup_on and disk["id"] not in self._reminded:
+                msg = (f"La copia de «{disk['name']}» no está al día ({status.text}). "
+                       f"Conecta su disco de copia.")
+                self.sidebar.mascot.say(msg)
+                self.sidebar.mascot.event_("copia_pendiente")
+                self._reminded.add(disk["id"])
+                reminded = msg
             days = 0
             try:
                 days = (datetime.now() - datetime.strptime(disk["last_seen"][:10], "%Y-%m-%d")).days
@@ -302,12 +334,15 @@ class MainWindow(QMainWindow):
                 pass
             msg = sk.msg("disk_known", name=disk["name"], days=days) if days > 1 else \
                 sk.msg("disk_known_today", name=disk["name"])
-            self.sidebar.mascot.say(msg)
+            if not reminded:
+                self.sidebar.mascot.say(msg)
             self.sidebar.mascot.event_("conectado")
             if self.state.settings["auto_rescan"]:
                 self.rescan(disk["id"])
+                if reminded:
+                    self.toast(reminded)
             else:
-                self.toast(msg, "re-escanear cambios", lambda: self.rescan(disk["id"]))
+                self.toast(reminded or msg, "re-escanear cambios", lambda: self.rescan(disk["id"]))
         elif vol.external:
             msg = sk.msg("disk_new", letter=vol.letter, label=vol.label or "sin etiqueta")
             self.sidebar.mascot.say(msg)
@@ -345,6 +380,17 @@ class MainWindow(QMainWindow):
         if d:
             self.jobs.add("scan", did, d["name"])
 
+    def _backup_requested(self, did):
+        if not self.lib.backups(did):
+            AssignBackupDialog(self.state, self.jobs, did, self).exec()
+        else:
+            self.disk_sheet(did)
+
+    def _backup_pair_ready(self, did, bid):
+        d = self.lib.disk(did)
+        if d:
+            self.jobs.add("mirror-check", did, d["name"], backup_id=bid)
+
     def disk_sheet(self, did):
         dlg = DiskSheet(self.state, self.jobs, did, self)
         dlg.exec()
@@ -377,6 +423,8 @@ class MainWindow(QMainWindow):
                 self.library.explore(self.library.folder_id)
         elif j.kind == "visual" and j.state == "hecho":
             self.visual.reload()
+        elif j.kind in MIRROR_KINDS:
+            self._mirror_finished(j)
         elif j.state == "error":
             self.sidebar.mascot.event_("duda")
             if j.kind == "componentes":
@@ -384,6 +432,46 @@ class MainWindow(QMainWindow):
                            "reintentar", self.jobs.retry_components)
             else:
                 self.toast(f"Error en {j.title}: {j.message[:200]}")
+
+    def _mirror_finished(self, j):
+        r = j.result or {}
+        name = j.disk_name
+        b = self.lib.backup(j.backup_id)
+        label = (b["label"] if b is not None and b["label"] else "disco de copia")
+        if j.state == "error":
+            self.sidebar.mascot.event_("duda")
+            self.toast(f"Copia de «{name}»: {j.message}")
+            return
+        if j.state != "hecho":
+            return
+        if j.kind == "mirror-check":
+            if r.get("state") == "pending":
+                missing = fmt_missing(r.get("missing_files", 0), r.get("missing_bytes", 0))
+                msg = f"{missing[0].upper()}{missing[1:]} en la copia de «{name}» ({label})."
+                self.sidebar.mascot.event_("copia_pendiente")
+                if self.state.settings["auto_mirror"]:
+                    self.jobs.add("mirror-copy", j.disk_id, name, backup_id=j.backup_id)
+                    self.toast(f"Completando la copia de «{name}»: {missing}.")
+                else:
+                    self.sidebar.mascot.say(msg)
+                    self.toast(msg, "completar copia",
+                               lambda: self.jobs.add("mirror-copy", j.disk_id, name, backup_id=j.backup_id))
+            elif r.get("state") == "ok":
+                self.sidebar.mascot.event_("copia_al_dia")
+                self.sidebar.mascot.say(f"La copia de «{name}» está al día.")
+        elif j.kind == "mirror-copy":
+            msg = (f"Copia de «{name}» completada: {fmt_int(r.get('copied', 0))} ficheros "
+                   f"({fmt_size(r.get('copied_bytes', 0))}).")
+            if r.get("failed"):
+                msg += f" {fmt_int(r['failed'])} no se pudieron copiar; mira la ficha."
+            else:
+                self.sidebar.mascot.event_("copia_al_dia")
+                self.sidebar.mascot.say(f"La copia de «{name}» está al día.")
+            self.toast(msg)
+        elif j.kind == "mirror-verify":
+            self.toast(j.message)
+        elif j.kind == "mirror-empty-trash":
+            self.toast(f"Retirados vaciados: {fmt_size(r.get('freed', 0))}.")
 
     # ------------------------------------------------------------------ cestas / exportar
     def baskets_changed(self):
