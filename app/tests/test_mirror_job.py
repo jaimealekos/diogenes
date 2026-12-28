@@ -255,7 +255,7 @@ class TestErrores(MirrorJobCase):
         self.assertEqual(self.lib.backup(self.bid)["state"], "")
         errors = self.events_of("error")
         self.assertEqual(len(errors), 1)
-        self.assertIn("No encuentro el disco de copia", errors[0]["msg"])
+        self.assertIn("No se encuentra el disco de copia", errors[0]["msg"])
 
     def test_a_no_es_el_disco(self):
         write_id_file(self.a_root, "otro-uuid", "Otro disco")

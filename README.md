@@ -1,18 +1,24 @@
-# Diogenes 0.2
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <img alt="Diogenes" src="docs/assets/wordmark.svg" width="433">
+  </picture>
+</h1>
 
-Catálogo de discos de rodaje para Windows. Recorre los discos externos de un archivo audiovisual y guarda en una base de datos local la estructura de carpetas, los datos técnicos, una miniatura de cada clip, la transcripción de lo que se dice (Whisper) y una huella visual de cada imagen (CLIP). Todo se consulta después sin conectar los discos.
+<p align="center">
+  <a href="https://github.com/jaimealekos/diogenes/releases/latest"><img alt="Versión" src="https://img.shields.io/github/v/release/jaimealekos/diogenes"></a>
+  <a href="LICENSE"><img alt="Licencia: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
+  <img alt="Plataforma: Windows" src="https://img.shields.io/badge/platform-Windows-lightgrey">
+  <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776ab">
+</p>
 
-[![Panel de la lámina](img/laminas.gif)](https://jaimealekos.github.io/diogenes/)
+<p align="center"><strong><!-- SINOPSIS_PROGRAMA -->Catálogo de discos de rodaje que se consulta sin conectarlos<!-- /SINOPSIS_PROGRAMA --></strong></p>
 
-<p align="center"><a href="https://jaimealekos.github.io/diogenes/">Storyboard y guion visual</a></p>
+<p align="center"><!-- DESARROLLO_PROGRAMA -->Recorre los discos de un archivo audiovisual y guarda sus carpetas, los datos técnicos,<br>una miniatura de cada clip y la transcripción de lo que&nbsp;se&nbsp;dice<br><br>Busca por nombre, por palabras dichas o por lo que se ve en&nbsp;la&nbsp;imagen<br><br>Mantiene y verifica las copias de seguridad de&nbsp;cada&nbsp;disco<!-- /DESARROLLO_PROGRAMA --></p>
 
-| | |
-|---|---|
-| ![Biblioteca](img/biblioteca.png) | ![Búsqueda por texto y por contenido visual](img/busqueda.png) |
-| ![Búsqueda en las transcripciones](img/transcripcion.png) | ![Jornadas de rodaje](img/jornadas.png) |
-| ![Trabajo en curso](img/trabajo.png) | ![Búsqueda avanzada](img/avanzada.png) |
+<p align="center"><a href="https://github.com/jaimealekos/diogenes/releases/latest"><strong>Descargar para Windows</strong></a>: descomprimir en un disco local y abrir&nbsp;<code>Diogenes.exe</code></p>
 
-Las capturas son de un disco de ejemplo generado con `img/disco_demo.py` (vídeos y fotos hechos a partir de las láminas, narración con la voz de Windows), catalogado con los trabajos reales del programa.
+![Biblioteca](docs/screenshots/01-biblioteca.png)
 
 ## Funciones
 
@@ -36,6 +42,7 @@ Las capturas son de un disco de ejemplo generado con `img/disco_demo.py` (vídeo
 
 ### Búsqueda
 - Línea de órdenes con opciones (tabla más abajo), historial, autocompletado y búsquedas guardadas.
+- Búsqueda rápida por nombre (botón «Nombre» o Ctrl+F): lista carpetas y ficheros por nombre, sin acentos ni mayúsculas; Enter o doble clic abre el resultado.
 - Búsqueda única: unas palabras sueltas buscan en nombres, rutas y notas y, a la vez, por contenido visual. Los resultados visuales llegan después, en un bloque aparte, sin repetir ficheros.
 - Diálogo de búsqueda avanzada que compone la orden y la muestra mientras se edita.
 - Resultados en cuadrícula (recorrido del clip al pasar el ratón) o lista ordenable. Ficha del fichero con datos técnicos, etiquetas, estrellas, notas y transcripción.
@@ -59,7 +66,28 @@ Las capturas son de un disco de ejemplo generado con `img/disco_demo.py` (vídeo
 - Trabajos en segundo plano con cola, pausa y reanudación, también entre sesiones.
 - Copia de seguridad del catálogo cada 7 días, con carpeta adicional opcional.
 - Panel de láminas grabadas que sigue el estado del programa (ver más abajo).
-- Sin red después de la primera ejecución. Ningún dato sale del equipo.
+- Aspecto claro u oscuro, según Windows o fijado en Preferencias.
+- Sin red después de la primera ejecución. Ningún dato sale del equipo, salvo que se permita el acceso de los modelos (apartado siguiente).
+
+| Búsqueda por lo que se ve | Búsqueda por lo que se dice |
+|---|---|
+| ![Búsqueda por lo que se ve](docs/screenshots/02-busqueda-visual.png) | ![Búsqueda por lo que se dice](docs/screenshots/03-transcripcion.png) |
+| **Jornadas de rodaje** | **Permisos para modelos** |
+| ![Jornadas de rodaje](docs/screenshots/04-jornadas.png) | ![Permisos para modelos](docs/screenshots/05-modelos.png) |
+
+Las capturas son de un disco de ejemplo generado con `img/disco_demo.py` (vídeos y fotos hechos a partir de las láminas, narración con la voz de Windows), catalogado con los trabajos reales del programa.
+
+## Acceso para modelos (MCP)
+
+Un modelo de lenguaje puede consultar el catálogo mediante un servidor MCP local. Viene apagado; se enciende en Preferencias, pestaña «Modelos (MCP)». El cliente arranca el servidor, que funciona aunque Diogenes esté cerrado. Lo que el servidor responde llega al proveedor del modelo que se use.
+
+- **Permisos**: casillas para los tipos de dato (transcripciones, imágenes, datos técnicos, etiquetas y notas) y para cada disco y carpeta, con «Marcar todo» y «Desmarcar todo». Los cambios valen desde la consulta siguiente.
+- **Consultas**: nombre y datos técnicos, frases literales o por significado, contenido visual, transcripciones con su código de tiempo, fotogramas y cruces de resultados por fichero, carpeta o día.
+- **Escritura**: ninguna, salvo crear cestas y añadirles clips si se marca su casilla. Las cestas del usuario no se tocan.
+
+Conexión con Claude Code: el botón «Orden para Claude Code» copia la orden completa, `claude mcp add --scope user diogenes -- "<carpeta>\runtime\python.exe" -I -u -m diogenes mcp`. Para otros clientes, «Configuración JSON».
+
+La búsqueda por significado necesita el modelo multilingual-e5-base (1,1 GB), que se descarga al pulsar «Preparar». Sin él, la búsqueda en las transcripciones es literal.
 
 ## Sintaxis de búsqueda
 
@@ -113,12 +141,12 @@ Todo vive en la carpeta del programa.
 ```
 Diogenes.exe    lanzador
 app\            código (Python, PySide6)
-skins\libro\    hoja de estilo, iconos, láminas y su movimiento (movimiento.json)
+skins\libro\    hoja de estilo, letras, iconos, láminas y su movimiento (movimiento.json)
 requirements\   versiones exactas de las librerías
 runtime\        Python y librerías (se crea solo)
 bin\            ffmpeg, ffprobe (se descargan solos)
-models\         whisper, clip-image, clip-text (se descargan solos)
-data\           catalog.db, thumbs.db, vectors.db, settings.json, backups\
+models\         whisper, clip-image, clip-text (se descargan solos), phrases (al pulsar «Preparar»)
+data\           catalog.db, thumbs.db, vectors.db, passages.db, settings.json, backups\
 ```
 
 `data\` es lo único personal. `DIOGENES_DATA` cambia su ubicación.
@@ -135,6 +163,8 @@ data\           catalog.db, thumbs.db, vectors.db, settings.json, backups\
 | `view` | `grid` | `grid` o `list`. |
 | `thumb_size` | `200` | Tamaño de las miniaturas en la cuadrícula (px). |
 | `show_aux` | `false` | Mostrar los ficheros auxiliares. |
+| `appearance` | `system` | Aspecto: `system` (el de Windows), `day` o `night`. |
+| `mcp` | apagado | Permisos de los modelos; se editan en Preferencias. |
 
 ## Requisitos
 
@@ -148,11 +178,14 @@ data\           catalog.db, thumbs.db, vectors.db, settings.json, backups\
 runtime\python.exe -I -m unittest discover -s app\tests -t app
 powershell -ExecutionPolicy Bypass -File tools\compilar.ps1
 runtime\python.exe -I tools\icono.py
+runtime\python.exe -I tools\letrero.py
 ```
 
-Pruebas sin red. `compilar.ps1` compila el lanzador (`launcher\Launcher.cs`, csc de .NET Framework) con el icono de `launcher\diogenes.ico`, que genera `icono.py`. Capturas: `img\disco_demo.py`, `img\catalogo_demo.py` e `img\hacer_capturas.py`, en ese orden.
+Pruebas sin red. `compilar.ps1` compila el lanzador (`launcher\Launcher.cs`, csc de .NET Framework) con el icono de `skins\libro\logo\diogenes.ico`, que genera `icono.py`. `letrero.py` genera el letrero animado de este documento. Capturas: `img\disco_demo.py`, `img\catalogo_demo.py` e `img\hacer_capturas.py`, en ese orden.
 
 ## Láminas
+
+[![Panel de la lámina](img/laminas.gif)](https://jaimealekos.github.io/diogenes/)
 
 El panel izquierdo muestra una de diecisiete láminas grabadas según lo que hace el programa: reposo, escaneo, transcripción, búsqueda, copias de discos, fallos, espera de un disco. Las láminas son fijas; el movimiento (llama del farol, agua, viento, respiración, la sombra de un reloj de sol que marca la hora real) se dibuja encima en cada fotograma. Los trabajos con avance imprimen la lámina de arriba abajo. Guion completo, láminas y movimiento en [jaimealekos.github.io/diogenes](https://jaimealekos.github.io/diogenes/).
 

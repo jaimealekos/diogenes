@@ -19,6 +19,7 @@ BACKUPS = DATA / "backups"
 CATALOG_DB = DATA / "catalog.db"
 THUMBS_DB = DATA / "thumbs.db"
 VECTORS_DB = DATA / "vectors.db"
+PASSAGES_DB = DATA / "passages.db"
 SETTINGS = DATA / "settings.json"
 
 FFMPEG = BIN / "ffmpeg.exe"
@@ -27,6 +28,7 @@ FFPROBE = BIN / "ffprobe.exe"
 WHISPER_MODEL = MODELS / "whisper"
 CLIP_IMAGE_MODEL = MODELS / "clip-image"
 CLIP_TEXT_MODEL = MODELS / "clip-text"
+PHRASE_MODEL = MODELS / "phrases"
 
 
 def python_exe(console: bool = False) -> str:

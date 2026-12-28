@@ -50,7 +50,20 @@ FLAG_ALIASES = {
     "--transcripcion": "--dice", "--visual": "--parece",
 }
 
-_TOKEN = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
+_TOKEN = re.compile(r'''-{1,2}[^\s=]+=(?:"[^"]*"|'[^']*'|[^\s]*)|"[^"]*"|'[^']*'|\S+''')
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _like(text: str) -> str:
+    return f"%{_escape_like(text)}%"
+
+
+def _like_spaced(text: str) -> str:
+    parts = [_escape_like(p) for p in text.split()]
+    return "%" + "%".join(parts) + "%"
 
 
 @dataclass
@@ -207,24 +220,40 @@ def parse_date_bounds(s: str) -> tuple[str, str] | None:
     m = re.match(r"^(\d{4})$", s)
     if m:
         y = int(m.group(1))
+        if not 1 <= y <= 9999:
+            return None
         return f"{y:04d}-01-01", f"{y + 1:04d}-01-01"
     m = re.match(r"^(\d{4})[-/.](\d{1,2})$", s) or None
     if m:
         y, mo = int(m.group(1)), int(m.group(2))
-        return _month(y, mo)
+        try:
+            return _month(y, mo)
+        except (ValueError, OverflowError):
+            return None
     m = re.match(r"^(\d{1,2})[-/.](\d{4})$", s)
     if m:
-        return _month(int(m.group(2)), int(m.group(1)))
+        try:
+            return _month(int(m.group(2)), int(m.group(1)))
+        except (ValueError, OverflowError):
+            return None
     m = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$", s)
     if m:
-        return _day(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        try:
+            return _day(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except (ValueError, OverflowError):
+            return None
     m = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$", s)
     if m:
-        return _day(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        try:
+            return _day(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except (ValueError, OverflowError):
+            return None
     return None
 
 
 def _month(y: int, mo: int) -> tuple[str, str]:
+    if not 1 <= y <= 9999 or not 1 <= mo <= 12:
+        raise ValueError("fecha imposible")
     ny, nm = (y + 1, 1) if mo == 12 else (y, mo + 1)
     return f"{y:04d}-{mo:02d}-01", f"{ny:04d}-{nm:02d}-01"
 
@@ -274,25 +303,27 @@ def build_sql(q: Query, limit: int = 200000) -> tuple[str, list]:
 
     # texto libre
     fts_terms = []
+    notes_terms = []
     for w in q.words:
         nw = norm(w).strip()
         if not nw:
             continue
         if len(nw) >= 3:
             fts_terms.append('"' + nw.replace('"', '""') + '"')
+            notes_terms.append(nw)
         else:
-            where.append("f.norm LIKE ?")
-            args.append(f"%{nw}%")
+            where.append("f.norm LIKE ? ESCAPE '\\'")
+            args.append(_like(nw))
     if fts_terms:
-        where.append("(f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?) OR "
-                     + " AND ".join(["f.notes LIKE ?"] * len(fts_terms)) + ")")
+        where.append("(f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?) OR ("
+                     + " AND ".join(["norm(f.notes) LIKE ? ESCAPE '\\'"] * len(notes_terms)) + "))")
         args.append(" AND ".join(fts_terms))
-        args.extend(f"%{t.strip(chr(34))}%" for t in fts_terms)
+        args.extend(_like(t) for t in notes_terms)
     for w in q.excluded:
         nw = norm(w)
         if nw:
-            where.append("f.norm NOT LIKE ?")
-            args.append(f"%{nw}%")
+            where.append("f.norm NOT LIKE ? ESCAPE '\\'")
+            args.append(_like(nw))
 
     kinds_shown = None
     for key, vals in q.flags.items():
@@ -320,7 +351,10 @@ def build_sql(q: Query, limit: int = 200000) -> tuple[str, list]:
                         else:
                             q.errors.append(f"resolución no entendida: {v}")
             elif key in ("--desde", "--hasta", "--fecha"):
-                b = parse_date_bounds(v)
+                try:
+                    b = parse_date_bounds(v)
+                except (ValueError, OverflowError):
+                    b = None
                 if not b:
                     q.errors.append(f"fecha no entendida: {v}")
                     continue
@@ -364,11 +398,11 @@ def build_sql(q: Query, limit: int = 200000) -> tuple[str, list]:
                     where.append(f"f.fps {op} ?")
                     args.append(a)
             elif key == "--cam":
-                where.append("LOWER(f.camera) LIKE ?")
-                args.append(f"%{vl.replace(' ', '%')}%")
+                where.append("LOWER(f.camera) LIKE ? ESCAPE '\\'")
+                args.append(_like_spaced(vl))
             elif key == "--codec":
-                where.append("LOWER(f.vcodec) LIKE ?")
-                args.append(f"%{vl}%")
+                where.append("LOWER(f.vcodec) LIKE ? ESCAPE '\\'")
+                args.append(_like(vl))
             elif key == "--tipo":
                 if vl in ("todo", "todos", "all"):
                     kinds_shown = "all"
@@ -387,17 +421,18 @@ def build_sql(q: Query, limit: int = 200000) -> tuple[str, list]:
                 args += exts
                 kinds_shown = kinds_shown or "explicit"
             elif key == "--disco":
-                where.append("(LOWER(d.name) LIKE ? OR LOWER(d.label) LIKE ?)")
-                args += [f"%{vl}%", f"%{vl}%"]
+                where.append("(norm(d.name) LIKE ? ESCAPE '\\' OR norm(d.label) LIKE ? ESCAPE '\\')")
+                args += [_like(vl), _like(vl)]
             elif key == "--col":
-                where.append("LOWER(c.name) LIKE ?")
-                args.append(f"%{vl}%")
+                where.append("(CASE WHEN EXISTS (SELECT 1 FROM collections c2 WHERE norm(c2.name)=?) "
+                             "THEN norm(c.name)=? ELSE norm(c.name) LIKE ? ESCAPE '\\' END)")
+                args += [vl, vl, _like(vl)]
             elif key == "--tag":
                 where.append("(f.id IN (SELECT tl.obj_id FROM taglinks tl JOIN tags t ON t.id=tl.tag_id "
-                             "WHERE tl.obj_type='file' AND LOWER(t.name) LIKE ?) OR f.folder_id IN "
+                             "WHERE tl.obj_type='file' AND norm(t.name) LIKE ? ESCAPE '\\') OR f.folder_id IN "
                              "(SELECT tl.obj_id FROM taglinks tl JOIN tags t ON t.id=tl.tag_id "
-                             "WHERE tl.obj_type='folder' AND LOWER(t.name) LIKE ?))")
-                args += [vl, vl]
+                             "WHERE tl.obj_type='folder' AND norm(t.name) LIKE ? ESCAPE '\\'))")
+                args += [_escape_like(vl), _escape_like(vl)]
             elif key == "--est":
                 r = _op_num(vl.replace("*", "").replace("★", ""), float)
                 if r:
@@ -410,6 +445,8 @@ def build_sql(q: Query, limit: int = 200000) -> tuple[str, list]:
                     else:
                         where.append(f"f.rating {op} ?")
                         args.append(a)
+                else:
+                    q.errors.append(f"valoración no entendida: {v}")
             elif key == "--tam":
                 r = _op_num(vl, parse_size)
                 if r:
@@ -420,6 +457,8 @@ def build_sql(q: Query, limit: int = 200000) -> tuple[str, list]:
                     else:
                         where.append(f"f.size {'>=' if op == '=' else op} ?")
                         args.append(a)
+                else:
+                    q.errors.append(f"tamaño no entendido: {v}")
             elif key == "--dice":
                 if v:
                     terms = " ".join('"' + t.replace('"', '') + '"' for t in v.split())
@@ -427,12 +466,13 @@ def build_sql(q: Query, limit: int = 200000) -> tuple[str, list]:
                     args.append(terms)
             elif key == "--cesta":
                 where.append("f.id IN (SELECT bi.file_id FROM basket_items bi JOIN baskets b ON b.id=bi.basket_id "
-                             "WHERE LOWER(b.name) LIKE ?)")
-                args.append(f"%{vl}%")
+                             "WHERE CASE WHEN EXISTS (SELECT 1 FROM baskets b2 WHERE norm(b2.name)=?) "
+                             "THEN norm(b.name)=? ELSE norm(b.name) LIKE ? ESCAPE '\\' END)")
+                args += [vl, vl, _like(vl)]
                 kinds_shown = kinds_shown or "all"
             elif key == "--notas":
-                where.append("LOWER(f.notes) LIKE ?")
-                args.append(f"%{vl}%")
+                where.append("norm(f.notes) LIKE ? ESCAPE '\\'")
+                args.append(_like(vl))
             else:
                 q.errors.append(f"opción desconocida: {key}")
 

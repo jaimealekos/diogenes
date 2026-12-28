@@ -1,6 +1,6 @@
 {
   "_doc": "Componentes grandes que Diogenes descarga solo la primera vez (core/componentes.py). Las URL se resuelven en cada descarga.",
-  "user_agent": "Diogenes/0.2",
+  "user_agent": "Diogenes/0.3",
   "ffmpeg": {
     "label": "ffmpeg (miniaturas y datos técnicos)",
     "github": [
@@ -27,7 +27,11 @@
                    "required": ["modules.json", "config_sentence_transformers.json", "0_CLIPModel/config.json", "0_CLIPModel/model.safetensors"]},
     "clip-text": {"label": "modelo CLIP de textos (multilingüe)", "repo": "sentence-transformers/clip-ViT-B-32-multilingual-v1", "revision": "main",
                   "dir": "models/clip-text", "ignore": ["*.onnx", "*.h5", "*.msgpack", "*.ot", "onnx/*", "openvino/*", "*.tflite", "pytorch_model.bin", "*/pytorch_model.bin", ".gitattributes", "README.md"],
-                  "required": ["modules.json", "config.json", "model.safetensors", "tokenizer.json"]}
+                  "required": ["modules.json", "config.json", "model.safetensors", "tokenizer.json"]},
+    "phrases": {"label": "modelo de búsqueda por significado (multilingüe)", "repo": "intfloat/multilingual-e5-base",
+                "revision": "d128750597153bb5987e10b1c3493a34e5a4502a",
+                "dir": "models/phrases", "ignore": ["onnx/*", "openvino/*", "pytorch_model.bin", ".gitattributes", "README.md"],
+                "required": ["modules.json", "config.json", "model.safetensors", "tokenizer.json"]}
   },
   "hf_endpoints": ["https://huggingface.co", "https://hf-mirror.com"]
 }

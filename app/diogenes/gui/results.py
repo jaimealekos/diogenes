@@ -5,13 +5,18 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRect, QSize, Qt, S
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QListView, QStyle, QStyledItemDelegate, QTableView
 
-from ..core.util import KIND_LABEL, fmt_date, fmt_dur, fmt_fps, fmt_size, res_label
+from ..core.util import KIND_LABEL, fmt_date, fmt_dur, fmt_fps, fmt_int, fmt_size, res_label
 from . import skin as S
 from .common import thumbs
 
-COLUMNS = [("", 72), ("nombre", 220), ("fecha rodaje", 130), ("res", 90), ("fps", 60), ("dur", 70),
-           ("cámara", 150), ("disco", 120), ("tamaño", 80), ("ruta", 400)]
+COLUMNS = [("", 72), ("Nombre", 240), ("Rodaje", 160), ("Resolución", 148), ("Fps", 68), ("Duración", 96),
+           ("Cámara", 150), ("Disco", 144), ("Tamaño", 104), ("Ruta", 400)]
+NUMBER_COLS = (4, 5, 8)        # alineadas a la derecha
+CARD_GAP = 16                  # hueco entre tarjetas de la cuadrícula
+CARD_TEXT_H = 52               # bajo la miniatura: aire, nombre y datos
 ORDER_FOR_COL = {1: "nombre", 2: "fecha", 3: "res", 5: "dur", 6: "cam", 7: "disco", 8: "tam", 9: "ruta"}
+BADGE_ALPHA = 200      # fondo de las insignias sobre la miniatura (0-255)
+STAR_SIZE = 12         # px de cada estrella de valoración
 SECTION_HEIGHT = 28
 SECTION_TOP_MARGIN = 3
 SECTION_BOTTOM_MARGIN = 6
@@ -86,6 +91,9 @@ class ResultsModel(QAbstractTableModel):
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
             return COLUMNS[section][0]
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.TextAlignmentRole \
+                and section in NUMBER_COLS:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         return None
 
     def entry(self, row: int):
@@ -121,19 +129,21 @@ class ResultsModel(QAbstractTableModel):
         if e is None:
             return None
         col = index.column()
+        if role == Qt.ItemDataRole.TextAlignmentRole and col in NUMBER_COLS and e[0] != "section":
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if e[0] == "section":
             if role == Qt.ItemDataRole.DisplayRole:
                 return e[1]
             if role == Qt.ItemDataRole.ForegroundRole:
-                return S.current().c("accent2")
+                return S.current().c("text")
             if role == Qt.ItemDataRole.FontRole:
-                return S.current().font(0, True)
+                return S.current().font(2, "medium")
             return None
         if e[0] == "folder":
             f = e[1]
             if role == Qt.ItemDataRole.DisplayRole:
                 if col == 1:
-                    return "▸ " + (f["name"] or "/")
+                    return f["name"] or "/"
                 if col == 2:
                     return fmt_date(f["date_hint"]) if f["date_hint"] else ""
                 if col == 5:
@@ -141,7 +151,7 @@ class ResultsModel(QAbstractTableModel):
                 if col == 8:
                     return fmt_size(f["total_size"])
                 if col == 9:
-                    return f"{f['file_count']} ficheros"
+                    return f"{fmt_int(f['file_count'])} ficheros"
             return None
         r = self.file_row(index.row())
         if r is None:
@@ -172,11 +182,11 @@ class ResultsModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ForegroundRole:
             sk = S.current()
             if col == 3:
-                return sk.c("accent2")
+                return sk.c("text-secondary")
             if col == 7:
-                return sk.c("accent") if r["disk_id"] in self.connected else sk.c("dim")
+                return sk.c("accent-text") if r["disk_id"] in self.connected else sk.c("text-secondary")
             if col in (2, 8, 9):
-                return sk.c("dim")
+                return sk.c("text-secondary")
         return None
 
 
@@ -190,9 +200,8 @@ class GridDelegate(QStyledItemDelegate):
         model: ResultsModel = index.model()
         e = model.entry(index.row()) if model else None
         if e and e[0] == "section":
-            return QSize(max(1, self.view.viewport().width() - 2 * self.view.spacing()), SECTION_HEIGHT)
-        w = self.view.thumb_w
-        return QSize(w + 14, int(w * 9 / 16) + 58)
+            return QSize(max(1, self.view.viewport().width() - 1), SECTION_HEIGHT)
+        return self.view.cell_size()
 
     def paint(self, p: QPainter, option, index):
         sk = S.current()
@@ -202,48 +211,49 @@ class GridDelegate(QStyledItemDelegate):
             return
         p.save()
         if e[0] == "section":
-            f = sk.font(0, True)
+            f = sk.font(2, "medium")
             p.setFont(f)
-            p.setPen(sk.c("accent2"))
-            r = option.rect.adjusted(8, SECTION_TOP_MARGIN, -8, -SECTION_BOTTOM_MARGIN)
+            p.setPen(sk.c("text"))
+            r = option.rect.adjusted(0, SECTION_TOP_MARGIN, 0, -SECTION_BOTTOM_MARGIN)
             fm = QFontMetrics(f)
             p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        fm.elidedText(e[1], Qt.TextElideMode.ElideRight, r.width()))
-            p.setPen(QPen(sk.c("border"), 1))
+            p.setPen(QPen(sk.c("rule"), 1))
             y = option.rect.bottom() - 2
-            p.drawLine(option.rect.left() + 5, y, option.rect.right() - 5, y)
+            p.drawLine(option.rect.left(), y, option.rect.right(), y)
             p.restore()
             return
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        r = option.rect.adjusted(5, 5, -5, -5)
+        r = self.view.card_rect(option.rect)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = self.view.hover_row == index.row()
-        border = sk.c("accent") if (selected or hovered) else sk.c("border")
-        if selected:
-            p.fillRect(r, sk.c("sel"))
-        p.setPen(QPen(border, 1))
-        p.drawRect(r.adjusted(0, 0, -1, -1))
-        inner = r.adjusted(4, 4, -4, -4)
+        inner = r
         tw = inner.width()
         th = int(tw * 9 / 16)
         trect = QRect(inner.left(), inner.top(), tw, th)
-        p.fillRect(trect, sk.c("thumb_bg"))
+        p.fillRect(trect, sk.c("surface-2"))
         fm = QFontMetrics(option.font)
+        name_font = sk.font(2, "medium")
+        nfm = QFontMetrics(name_font)
+        name_color = sk.c("accent-text" if selected else "text")
         if e[0] == "folder":
             f = e[1]
-            pm = sk.pixmap("folder", sk.hex("accent2"), 48)
+            pm = sk.pixmap("folder", sk.hex("text-secondary"), 48)
             p.drawPixmap(trect.center().x() - 24, trect.center().y() - 30, 48, 48, pm)
-            p.setPen(sk.c("dim"))
+            p.setPen(sk.c("text-secondary"))
             p.drawText(trect.adjusted(0, 0, 0, -8), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
-                       f"{f['file_count']} ficheros · {fmt_size(f['total_size'])}")
-            p.setPen(sk.c("fg"))
+                       f"{fmt_int(f['file_count'])} ficheros · {fmt_size(f['total_size'])}")
+            p.setFont(name_font)
+            p.setPen(name_color)
             y = trect.bottom() + 8
-            p.drawText(QRect(inner.left(), y, tw, fm.height()), Qt.AlignmentFlag.AlignLeft,
-                       fm.elidedText((f["name"] or "/"), Qt.TextElideMode.ElideRight, tw))
+            p.drawText(QRect(inner.left(), y, tw, nfm.height()), Qt.AlignmentFlag.AlignLeft,
+                       nfm.elidedText((f["name"] or "/"), Qt.TextElideMode.ElideRight, tw))
             if f["date_hint"]:
-                p.setPen(sk.c("accent2"))
-                p.drawText(QRect(inner.left(), y + fm.height() + 2, tw, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                p.setFont(sk.font(1))
+                p.setPen(sk.c("text-secondary"))
+                p.drawText(QRect(inner.left(), y + nfm.height() + 1, tw, nfm.height()), Qt.AlignmentFlag.AlignLeft,
                            fmt_date(f["date_hint"]))
+            self._paint_outline(p, sk, trect, selected, hovered)
             p.restore()
             return
         row = model.file_row(index.row())
@@ -263,53 +273,56 @@ class GridDelegate(QStyledItemDelegate):
             y = trect.top() + (trect.height() - s.height()) // 2
             p.drawPixmap(QRect(x, y, s.width(), s.height()), pm)
         else:
-            ic = sk.pixmap(KIND_ICON.get(row["kind"], "file"), sk.hex("dd"), 40)
+            ic = sk.pixmap(KIND_ICON.get(row["kind"], "file"), sk.hex("text-tertiary"), 40)
             p.drawPixmap(trect.center().x() - 20, trect.center().y() - 24, 40, 40, ic)
-            p.setPen(sk.c("dd"))
+            p.setPen(sk.c("text-tertiary"))
             label = (row["ext"] or "").upper()
             if row["kind"] in ("video", "audio", "photo", "raw") and row["probe"] == 0:
                 label += " · pendiente"
             p.drawText(trect.adjusted(0, 0, 0, -6), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
                        label)
         # insignias
-        small = sk.font(-2)
+        small = sk.font(1)
         p.setFont(small)
         sfm = QFontMetrics(small)
         if row["width"]:
             lab = res_label(row["width"], row["height"])
             bw = sfm.horizontalAdvance(lab) + 8
             br = QRect(trect.left() + 4, trect.top() + 4, bw, sfm.height() + 2)
-            p.fillRect(br, sk.c("accent2"))
-            p.setPen(sk.c("bg"))
+            c = sk.c("background")
+            c.setAlpha(BADGE_ALPHA)
+            p.fillRect(br, c)
+            p.setPen(sk.c("text"))
             p.drawText(br, Qt.AlignmentFlag.AlignCenter, lab)
         if row["duration"] and row["kind"] in ("video", "audio"):
             lab = fmt_dur(row["duration"])
             bw = sfm.horizontalAdvance(lab) + 8
             br = QRect(trect.right() - bw - 3, trect.bottom() - sfm.height() - 5, bw, sfm.height() + 2)
-            c = QColor(sk.c("bg"))
-            c.setAlpha(200)
+            c = sk.c("background")
+            c.setAlpha(BADGE_ALPHA)
             p.fillRect(br, c)
-            p.setPen(sk.c("fg"))
+            p.setPen(sk.c("text"))
             p.drawText(br, Qt.AlignmentFlag.AlignCenter, lab)
         if row["rating"]:
-            lab = "★" * row["rating"]
-            p.setPen(sk.c("accent2"))
-            p.drawText(QRect(trect.right() - 80, trect.top() + 3, 76, sfm.height() + 2),
-                       Qt.AlignmentFlag.AlignRight, lab)
-        # barra de recorrido (scrub)
+            star = sk.pixmap("star", sk.hex("accent-text"), STAR_SIZE)
+            for i in range(row["rating"]):
+                p.drawPixmap(trect.right() - 3 - (i + 1) * (STAR_SIZE + 1), trect.top() + 5,
+                             STAR_SIZE, STAR_SIZE, star)
+        self._paint_outline(p, sk, trect, selected, hovered)
+        # barra de recorrido: solo mientras se recorre
         y = trect.bottom() + 3
-        if n > 1:
+        if hovered and n > 1:
             seg_w = (tw - (n - 1) * 2) / n
             for i in range(n):
-                c = sk.c("accent") if (hovered and i == frame) else sk.c("dd")
+                c = sk.c("accent-text") if (hovered and i == frame) else sk.c("text-tertiary")
                 p.fillRect(QRect(int(inner.left() + i * (seg_w + 2)), y, int(seg_w), 2), c)
         # textos
-        p.setFont(option.font)
-        y += 6
-        p.setPen(sk.c("fg_strong") if selected else sk.c("fg"))
-        p.drawText(QRect(inner.left(), y, tw, fm.height()), Qt.AlignmentFlag.AlignLeft,
-                   fm.elidedText(row["name"], Qt.TextElideMode.ElideMiddle, tw))
-        y += fm.height() + 1
+        p.setFont(name_font)
+        y += 5
+        p.setPen(name_color)
+        p.drawText(QRect(inner.left(), y, tw, nfm.height()), Qt.AlignmentFlag.AlignLeft,
+                   nfm.elidedText(row["name"], Qt.TextElideMode.ElideMiddle, tw))
+        y += nfm.height() + 1
         p.setFont(small)
         meta = []
         if row["fps"]:
@@ -319,16 +332,28 @@ class GridDelegate(QStyledItemDelegate):
         left = " · ".join(meta) or KIND_LABEL.get(row["kind"], "")
         date = fmt_date(row["shoot_date"])
         dw = sfm.horizontalAdvance(date)
-        p.setPen(sk.c("dim"))
+        p.setPen(sk.c("text-secondary"))
         p.drawText(QRect(inner.left(), y, tw - dw - 6, sfm.height()), Qt.AlignmentFlag.AlignLeft,
                    sfm.elidedText(left, Qt.TextElideMode.ElideRight, tw - dw - 6))
         p.drawText(QRect(inner.left(), y, tw, sfm.height()), Qt.AlignmentFlag.AlignRight, date)
-        # punto de disco conectado
+        # punto de disco conectado, al final de la línea del nombre
         if row["disk_id"] in model.connected:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(sk.c("accent"))
-            p.drawEllipse(QPoint(r.right() - 7, r.bottom() - 7), 2, 2)
+            p.drawEllipse(QPoint(inner.right() - 3, trect.bottom() + 8 + nfm.height() // 2), 3, 3)
         p.restore()
+
+    @staticmethod
+    def _paint_outline(p, sk, rect, selected, hovered):
+        """Contorno de la miniatura: grueso en la elegida, fino en la que está bajo el puntero."""
+        if not (selected or hovered):
+            return
+        width = 3 if selected else 1
+        for i in range(width):
+            p.setPen(QPen(sk.c("accent-text"), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(rect.adjusted(i, i, -1 - i, -1 - i))
 
 
 class GridView(QListView):
@@ -344,7 +369,9 @@ class GridView(QListView):
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setMovement(QListView.Movement.Static)
         self.setUniformItemSizes(True)
-        self.setSpacing(2)
+        self.setSpacing(0)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QListView.Shape.NoFrame)
         self.setMouseTracking(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -368,6 +395,24 @@ class GridView(QListView):
         self.setUniformItemSizes(not has_sections)
         self.doItemsLayout()
 
+    def _columns(self) -> int:
+        return max(1, (self.viewport().width() - 1 + CARD_GAP) // (self.thumb_w + CARD_GAP))
+
+    def _card_width(self) -> int:
+        """Ancho de tarjeta que llena la fila entera; `thumb_w` es el mínimo que pide el usuario."""
+        cols = self._columns()
+        return max(80, (self.viewport().width() - 1 - (cols - 1) * CARD_GAP) // cols)
+
+    def cell_size(self) -> QSize:
+        w = (self.viewport().width() - 1) // self._columns()
+        return QSize(max(80, w), int(self._card_width() * 9 / 16) + CARD_TEXT_H + CARD_GAP)
+
+    def card_rect(self, cell: QRect) -> QRect:
+        """Tarjeta dentro de su celda, desplazada para que la primera y la última toquen los bordes."""
+        width = self._card_width()
+        col = round(cell.x() / max(1, cell.width()))
+        return QRect(col * (width + CARD_GAP), cell.y(), width, cell.height() - CARD_GAP)
+
     def set_thumb_width(self, w: int):
         self.thumb_w = w
         self.doItemsLayout()
@@ -384,7 +429,7 @@ class GridView(QListView):
         row = idx.row() if idx.isValid() else -1
         frac = None
         if idx.isValid():
-            rect = self.visualRect(idx).adjusted(9, 9, -9, -9)
+            rect = self.card_rect(self.visualRect(idx))
             frac = max(0.0, min(0.999, (e.position().x() - rect.left()) / max(1, rect.width())))
         if row != self.hover_row or frac != self.hover_frac:
             old = self.hover_row
@@ -415,7 +460,7 @@ class ThumbCellDelegate(QStyledItemDelegate):
         if row is None:
             e = model.entry(index.row())
             if e and e[0] == "folder":
-                pm = sk.pixmap("folder", sk.hex("accent2"), 18)
+                pm = sk.pixmap("folder", sk.hex("text-secondary"), 18)
                 p.drawPixmap(r.center().x() - 9, r.center().y() - 9, 18, 18, pm)
             return
         pm = thumbs().get(row["id"], 0) if row["nthumbs"] else None
@@ -424,7 +469,7 @@ class ThumbCellDelegate(QStyledItemDelegate):
             p.drawPixmap(QRect(r.left() + (r.width() - s.width()) // 2, r.top() + (r.height() - s.height()) // 2,
                                s.width(), s.height()), pm)
         else:
-            ic = sk.pixmap(KIND_ICON.get(row["kind"], "file"), sk.hex("dd"), 16)
+            ic = sk.pixmap(KIND_ICON.get(row["kind"], "file"), sk.hex("text-tertiary"), 16)
             p.drawPixmap(r.center().x() - 8, r.center().y() - 8, 16, 16, ic)
 
 
@@ -437,13 +482,14 @@ class ListView(QTableView):
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setShowGrid(False)
-        self.setAlternatingRowColors(True)
+        self.setFrameShape(QTableView.Shape.NoFrame)
         self.verticalHeader().setVisible(False)
         self.verticalHeader().setDefaultSectionSize(40)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setItemDelegateForColumn(0, ThumbCellDelegate(self))
         h = self.horizontalHeader()
         h.setHighlightSections(False)
+        h.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         h.setSectionsClickable(True)
         h.setStretchLastSection(True)
         h.sectionClicked.connect(self._sort)

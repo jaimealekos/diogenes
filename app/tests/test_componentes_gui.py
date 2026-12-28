@@ -212,7 +212,7 @@ class LaminaTest(unittest.TestCase):
         c = _job_choice(job("componentes", total=100, done=40, frac=0.4))
         self.assertIsNotNone(c)
         self.assertEqual(c.plate, "alforja")
-        self.assertEqual(c.state, "Preparando el equipaje")
+        self.assertEqual(c.state, "Descargando")
         self.assertEqual(c.caption, "descargando componentes")
         self.assertAlmostEqual(c.frac, 0.4)
 
@@ -275,7 +275,7 @@ class VisualClientTest(unittest.TestCase):
 
 class VersionTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(diogenes.__version__, "0.2")
+        self.assertEqual(diogenes.__version__, "0.3")
 
 
 if __name__ == "__main__":

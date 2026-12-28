@@ -19,6 +19,13 @@ def _alive(pid: int) -> bool:
     return code.value == 259  # STILL_ACTIVE
 
 
+def _read_pid(path) -> int | None:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
 class DiskLock:
     def __init__(self, disk_id: int, kind: str = "disk"):
         d = paths.DATA / "locks"
@@ -27,23 +34,50 @@ class DiskLock:
         self.held = False
 
     def holder(self) -> int | None:
-        try:
-            pid = int(self.path.read_text().strip() or 0)
-            return pid if _alive(pid) else None
-        except Exception:
-            return None
+        pid = _read_pid(self.path)
+        return pid if pid is not None and _alive(pid) else None
 
     def acquire(self) -> bool:
-        if self.holder() not in (None, os.getpid()):
-            return False
-        self.path.write_text(str(os.getpid()))
-        self.held = True
-        return True
+        for _ in range(10):
+            try:
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    raw = self.path.read_text().strip()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False
+                try:
+                    pid = int(raw)
+                except ValueError:
+                    pid = 0
+                if pid > 0 and _alive(pid):
+                    if pid == os.getpid():
+                        self.held = True
+                        return True
+                    return False
+                try:
+                    os.unlink(self.path)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False
+                continue
+            try:
+                os.write(fd, str(os.getpid()).encode("ascii"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self.held = True
+            return True
+        return False
 
     def release(self) -> None:
         if self.held:
             try:
                 self.path.unlink()
-            except Exception:
-                pass
+            except FileNotFoundError:
+                self.held = False
+                return
             self.held = False

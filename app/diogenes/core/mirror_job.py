@@ -50,9 +50,10 @@ def trash_bytes(b_root: str) -> int:
     """
     total = 0
     try:
-        for root, _dirs, names in os.walk(mirror.long_path(mirror._with_slash(b_root) + TRASH_DIR)):
+        for root, dirs, names in os.walk(mirror.long_path(mirror._with_slash(b_root) + TRASH_DIR)):
+            dirs[:] = [d for d in dirs if not mirror._is_link(os.path.join(root, d))]
             for name in names:
-                total += os.stat(os.path.join(root, name)).st_size
+                total += os.stat(os.path.join(root, name), follow_symlinks=False).st_size
     except OSError:
         if not mirror._volume_alive(b_root):
             raise mirror.DiskLost("B")
@@ -63,9 +64,14 @@ def trash_bytes(b_root: str) -> int:
 def _ensure_backup_dir(b_root: str, emit: Callable[[dict], None]) -> None:
     """Crea la carpeta interna de B y la marca oculta; si no se puede marcar, avisa y sigue."""
     path = mirror._with_slash(b_root) + BACKUP_DIR
-    os.makedirs(path, exist_ok=True)
     try:
-        hidden = ctypes.windll.kernel32.SetFileAttributesW(path, 0x02)  # FILE_ATTRIBUTE_HIDDEN
+        os.makedirs(mirror.long_path(path), exist_ok=True)
+    except OSError as ex:
+        if not mirror._volume_alive(b_root):
+            raise mirror.DiskLost("B") from ex
+        raise
+    try:
+        hidden = ctypes.windll.kernel32.SetFileAttributesW(mirror.long_path(path), 0x02)  # FILE_ATTRIBUTE_HIDDEN
     except (AttributeError, OSError) as ex:
         emit({"ev": "log", "msg": f"no se pudo ocultar {path}: {ex}"})
         return
@@ -95,14 +101,23 @@ def _root_is_backup(b_root: str, b) -> bool:
 
 
 def _relocate(side: str, dr: DiskRoot, a, b) -> str | None:
-    """Busca de nuevo el disco perdido por su uuid; None si no aparece."""
+    """Busca de nuevo el disco perdido por su uuid (o serie si no tiene .diogenes_id)."""
     volumes = drives.list_volumes(False)
     if side == "B":
-        return find_backup_root(b, volumes)
+        root = find_backup_root(b, volumes)
+        if root is not None:
+            return root
+        for vol in volumes:
+            if not getattr(vol, "uuid", None) and dr.serial and vol.serial == dr.serial:
+                return vol.root
+        return None
     if not a["uuid"]:
         return dr.root
     for vol in volumes:
         if vol.uuid == a["uuid"]:
+            return vol.root
+    for vol in volumes:
+        if not getattr(vol, "uuid", None) and dr.serial and vol.serial == dr.serial:
             return vol.root
     return None
 
@@ -182,7 +197,8 @@ class _Job:
         plan = mirror.compare(self.src, self.dst, self.emit, self.ctl, self.roots)
         if plan.stopped:
             return self._finish(stopped=True)
-        state = "ok" if plan.ok else "pending"
+        clean = plan.ok and not plan.unreadable
+        state = "ok" if clean else "pending"
         fields = {
             "last_check": now_iso(),
             "missing_files": len(plan.missing) + len(plan.changed),
@@ -192,13 +208,13 @@ class _Job:
             "state": state,
             "message": (f"{len(plan.unreadable)} carpetas no se pudieron leer" if plan.unreadable else ""),
         }
-        if plan.ok:
+        if clean:
             fields["last_sync"] = now_iso()
         self._save(**fields)
         self.emit({"ev": "mirror", "kind": "check", "state": state,
                    "missing_files": fields["missing_files"], "missing_bytes": fields["missing_bytes"],
                    "extra_files": fields["extra_files"]})
-        if plan.ok:
+        if clean:
             self.catalog_copy()
         self.log(self._check_summary(plan))
         return self._finish()
@@ -207,11 +223,16 @@ class _Job:
         plan = mirror.compare(self.src, self.dst, self.emit, self.ctl, self.roots)
         if plan.stopped:
             return self._finish(stopped=True)
+        self._save(state="pending")
         try:
             res = mirror.apply(plan, self.src, self.dst, self.trash, self.emit, self.ctl, self.roots)
         except mirror.NotEnoughSpace as ex:
-            self._save(state="pending", message=str(ex))
-            self.emit({"ev": "error", "msg": str(ex)})
+            message = (f"Falta espacio en la copia: hacen falta {fmt_size(ex.needed)} "
+                       f"y hay {fmt_size(ex.free)} libres.")
+            self._save(state="pending", message=message, last_check=now_iso(),
+                       missing_files=len(plan.missing) + len(plan.changed),
+                       missing_bytes=plan.copy_bytes, extra_files=len(plan.extra))
+            self.emit({"ev": "error", "msg": message})
             return 1
         ok = not res.failed and not res.stopped and not plan.unreadable
         fields = {"last_check": now_iso(), "extra_files": 0, "trash_bytes": trash_bytes(self.b_root)}
@@ -228,31 +249,43 @@ class _Job:
                           missing_files=len(plan.missing) + len(plan.changed) - res.copied,
                           missing_bytes=plan.copy_bytes - res.copied_bytes, message=message)
         self._save(**fields)
-        self.emit({"ev": "mirror", "kind": "copy", "copied": res.copied,
+        self.emit({"ev": "mirror", "kind": "copy", "state": fields["state"], "copied": res.copied,
                    "copied_bytes": res.copied_bytes, "retired": res.retired,
                    "failed": len(res.failed)})
         for rel, msg in res.failed:
             self.emit({"ev": "log", "msg": f"{rel}: {msg}"})
-        self.catalog_copy()
+        if not (res.stopped or self.ctl.stop):
+            self.catalog_copy()
         self.log(self._copy_summary(res))
-        return self._finish()
+        return self._finish(stopped=res.stopped)
 
     def verify(self) -> int:
         res = mirror.verify(self.src, self.dst, self.trash, self.emit, self.ctl, self.roots)
-        if res.stopped:
-            return self._finish(stopped=True)
+        diffs = res.missing + res.changed + res.extra
+        if res.failed or res.unreadable or diffs:
+            state = "pending"
+        elif res.stopped:
+            state = self.b["state"]  # parada sin hallazgos: no dice nada nuevo de la copia
+        else:
+            state = "ok"
         message = (f"verificación a fondo: {fmt_int(res.checked)} ficheros comprobados, "
                    f"{fmt_int(len(res.repaired))} reparados")
         if res.failed:
             message += f", {len(res.failed)} fallos"
-        self._save(last_check=now_iso(), message=message)
-        self.emit({"ev": "mirror", "kind": "verify", "checked": res.checked,
+        if diffs:
+            message += f", {fmt_int(diffs)} diferencias"
+        if res.unreadable:
+            message += f", {len(res.unreadable)} sin leer"
+        if res.stopped:
+            message += ", parada a medias"
+        self._save(last_check=now_iso(), state=state, message=message)
+        self.emit({"ev": "mirror", "kind": "verify", "state": state, "checked": res.checked,
                    "checked_bytes": res.checked_bytes, "repaired": len(res.repaired),
                    "failed": len(res.failed)})
         for rel, msg in res.failed:
             self.emit({"ev": "log", "msg": f"{rel}: {msg}"})
         self.log(f"{fmt_int(res.checked)} ficheros comprobados, {fmt_int(len(res.repaired))} reparados")
-        return self._finish()
+        return self._finish(stopped=res.stopped)
 
     def empty_trash(self) -> int:
         freed = mirror.empty_dir(self.b_root + TRASH_DIR)
@@ -270,7 +303,7 @@ class _Job:
     def log(self, summary: str) -> None:
         line = f"{now_iso()} · {LABELS[self.kind]} · {self.a['name']} · {summary}\n"
         try:
-            with open(self.b_root + LOG_FILE, "a", encoding="utf-8") as f:
+            with open(mirror.long_path(self.b_root + LOG_FILE), "a", encoding="utf-8") as f:
                 f.write(line)
         except OSError as ex:
             self.emit({"ev": "log", "msg": f"no se pudo escribir el registro de la copia: {ex}"})
@@ -309,15 +342,15 @@ def run(kind: str, backup_id: int, root_a: str, emit: Callable[[dict], None], ct
     volumes = drives.list_volumes(False) if volumes is None else volumes
     b = lib.backup(backup_id)
     if b is None:
-        emit({"ev": "error", "msg": "No encuentro esa copia en el catálogo."})
+        emit({"ev": "error", "msg": "Esa copia no está en el catálogo."})
         return 1
     a = lib.disk(b["disk_id"])
     if a is None:
-        emit({"ev": "error", "msg": "No encuentro el disco del que es copia en el catálogo."})
+        emit({"ev": "error", "msg": "El disco del que es copia no está en el catálogo."})
         return 1
     vol = _find_volume(b, volumes)
     if vol is None:
-        emit({"ev": "error", "msg": f"No encuentro el disco de copia ({b['label']}). ¿Está conectado?"})
+        emit({"ev": "error", "msg": f"No se encuentra el disco de copia ({b['label']}). Comprueba que está conectado."})
         return 1
     if kind != "empty-trash" and _same_root(root_a, vol.root):
         emit({"ev": "error", "msg": "El disco de origen y el de copia no pueden ser el mismo."})

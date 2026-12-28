@@ -6,7 +6,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
-from . import db, query as Q
+from . import db, excludes, query as Q
 from .util import MEDIA_KINDS, VISUAL_KINDS_SQL, now_iso, norm
 
 
@@ -74,12 +74,13 @@ class Library:
         return None
 
     def add_disk(self, vol, name: str, collection_id: int, opt_whisper: bool, opt_visual: bool,
-                 disk_uuid: str | None) -> int:
+                 disk_uuid: str | None, opt_exclude: str | None = None) -> int:
         return self.con.execute(
             "INSERT INTO disks(collection_id,name,label,serial,uuid,fs,model,total_bytes,free_bytes,added,last_seen,"
-            "last_letter,opt_whisper,opt_visual) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "last_letter,opt_whisper,opt_visual,opt_exclude) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (collection_id, name.strip(), vol.label, vol.serial, disk_uuid, vol.fs, vol.model, vol.total, vol.free,
-             now_iso(), now_iso(), vol.letter, int(opt_whisper), int(opt_visual))).lastrowid
+             now_iso(), now_iso(), vol.letter, int(opt_whisper), int(opt_visual),
+             excludes.DEFAULT_JSON if opt_exclude is None else opt_exclude)).lastrowid
 
     def update_disk(self, did: int, **fields) -> None:
         if not fields:
@@ -93,32 +94,12 @@ class Library:
 
     def delete_disk(self, did: int) -> None:
         ids = [r[0] for r in self.con.execute("SELECT id FROM files WHERE disk_id=?", (did,))]
+        folder_ids = [r[0] for r in self.con.execute("SELECT id FROM folders WHERE disk_id=?", (did,))]
         with db.Tx(self.con):
-            for fid in ids:
-                self.con.execute("DELETE FROM files_fts WHERE rowid=?", (fid,))
-            self.con.execute("DELETE FROM taglinks WHERE obj_type='file' AND obj_id IN "
-                             "(SELECT id FROM files WHERE disk_id=?)", (did,))
-            self.con.execute("DELETE FROM basket_items WHERE file_id IN (SELECT id FROM files WHERE disk_id=?)",
-                             (did,))
-            self.con.execute("DELETE FROM transcripts WHERE file_id IN (SELECT id FROM files WHERE disk_id=?)",
-                             (did,))
-            self.con.execute("DELETE FROM files WHERE disk_id=?", (did,))
-            self.con.execute("DELETE FROM folders WHERE disk_id=?", (did,))
+            db.purge(self.con, ids, folder_ids)
             self.con.execute("DELETE FROM backups WHERE disk_id=?", (did,))
             self.con.execute("DELETE FROM disks WHERE id=?", (did,))
-        with db.Tx(self.thc):
-            for i in range(0, len(ids), 500):
-                chunk = ids[i:i + 500]
-                self.thc.execute(f"DELETE FROM thumbs WHERE file_id IN ({','.join('?' * len(chunk))})", chunk)
-        try:
-            vc = db.vectors()
-            with db.Tx(vc):
-                for i in range(0, len(ids), 500):
-                    chunk = ids[i:i + 500]
-                    vc.execute(f"DELETE FROM emb WHERE file_id IN ({','.join('?' * len(chunk))})", chunk)
-            vc.close()
-        except Exception:
-            pass
+        db.purge_media(ids)
 
     def disk_breakdown(self, did: int) -> list[sqlite3.Row]:
         return self.con.execute(
@@ -231,13 +212,13 @@ class Library:
         if extra_ids is not None:
             allowed = set(ids)
             ids = [i for i in extra_ids if i in allowed]
-        disks = 0
-        if ids:
-            if len(ids) < 20000:
-                disks = self.con.execute(
-                    f"SELECT COUNT(DISTINCT disk_id) FROM files WHERE id IN ({','.join(map(str, ids))})").fetchone()[0]
-            else:
-                disks = len(self.disks())
+        disk_ids: set[int] = set()
+        for i in range(0, len(ids), 800):
+            chunk = ids[i:i + 800]
+            marks = ",".join("?" * len(chunk))
+            disk_ids.update(r[0] for r in self.con.execute(
+                f"SELECT DISTINCT disk_id FROM files WHERE id IN ({marks})", chunk))
+        disks = len(disk_ids)
         return SearchResult(ids=ids, query=q, elapsed=time.perf_counter() - t0, disks=disks)
 
     FILE_COLS = ("f.id, f.disk_id, f.folder_id, f.name, f.ext, f.path, f.size, f.ctime, f.mtime, f.kind, "
@@ -289,12 +270,40 @@ class Library:
             fid = r["parent_id"]
         return list(reversed(chain))
 
-    def search_folders(self, text: str, limit: int = 300) -> list[sqlite3.Row]:
-        n = norm(text)
-        return self.con.execute(
-            "SELECT fo.*, d.name AS disk_name FROM folders fo JOIN disks d ON d.id=fo.disk_id "
-            "WHERE fo.path<>'' AND LOWER(fo.name) LIKE ? ORDER BY fo.date_hint DESC LIMIT ?",
-            (f"%{n}%", limit)).fetchall()
+    def find_folders_by_name(self, text: str, limit: int = 200) -> list[sqlite3.Row]:
+        terms = norm(text).split()
+        if not terms:
+            return []
+        rows = self.con.execute(
+            "SELECT fo.id, fo.disk_id, fo.name, fo.path, fo.date_hint, fo.file_count, fo.total_size, "
+            "fo.media_seconds, d.name AS disk_name FROM folders fo JOIN disks d ON d.id=fo.disk_id "
+            "WHERE fo.path<>'' AND fo.name IS NOT NULL AND fo.name<>''").fetchall()
+        hits = [r for r in rows if all(t in norm(r["name"]) for t in terms)]
+        hits.sort(key=lambda r: (0 if norm(r["name"]).startswith(terms[0]) else 1,
+                                 len(r["name"]), norm(r["name"]), norm(r["disk_name"] or "")))
+        return hits[:limit]
+
+    def find_files_by_name(self, text: str, limit: int = 200) -> list[sqlite3.Row]:
+        terms = norm(text).split()
+        if not terms:
+            return []
+        long_terms = [t for t in terms if len(t) >= 3]
+        short_terms = [t for t in terms if len(t) < 3]
+        sql = ("SELECT f.id, f.folder_id, f.disk_id, f.name, f.path, f.kind, f.shoot_date, "
+               "d.name AS disk_name FROM files f JOIN disks d ON d.id=f.disk_id "
+               "WHERE f.kind NOT IN ('sidecar','card') AND f.name IS NOT NULL AND f.name<>''")
+        args: list[object] = []
+        if long_terms:
+            match = " AND ".join(f'name : "{t.replace(chr(34), chr(34) * 2)}"' for t in long_terms)
+            sql += " AND f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)"
+            args.append(match)
+        for t in short_terms:
+            sql += " AND f.norm LIKE ?"
+            args.append(f"%{t}%")
+        sql += " ORDER BY f.name COLLATE NOCASE, f.path"
+        rows = self.con.execute(sql, args).fetchall()
+        hits = [r for r in rows if all(t in norm(r["name"]) for t in terms)]
+        return hits[:limit]
 
     # ------------------------------------------------------------------ miniaturas
     def thumb(self, fid: int, idx: int = 0) -> bytes | None:
@@ -302,8 +311,39 @@ class Library:
         return r[0] if r else None
 
     # ------------------------------------------------------------------ edición
-    def set_rating(self, fid: int, stars: int) -> None:
-        self.con.execute("UPDATE files SET rating=? WHERE id=?", (max(0, min(5, stars)), fid))
+    def set_rating(self, ids, v: int) -> None:
+        if isinstance(ids, int):
+            ids = [ids]
+        else:
+            ids = list(ids)
+        if not ids:
+            return
+        stars = max(0, min(5, int(v)))
+        with db.Tx(self.con):
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                marks = ",".join("?" * len(chunk))
+                self.con.execute(f"UPDATE files SET rating=? WHERE id IN ({marks})", [stars] + chunk)
+
+    def selection_totals(self, ids) -> dict:
+        uniq = list(dict.fromkeys(ids))
+        size = 0
+        seconds = 0.0
+        disks: set[str] = set()
+        for i in range(0, len(uniq), 800):
+            chunk = uniq[i:i + 800]
+            marks = ",".join("?" * len(chunk))
+            row = self.con.execute(
+                f"SELECT COALESCE(SUM(size),0), COALESCE(SUM(duration),0) FROM files WHERE id IN ({marks})",
+                chunk).fetchone()
+            size += row[0] or 0
+            seconds += row[1] or 0
+            for name, in self.con.execute(
+                    f"SELECT DISTINCT d.name FROM files f JOIN disks d ON d.id=f.disk_id "
+                    f"WHERE f.id IN ({marks})", chunk):
+                disks.add(name)
+        return {"size": size, "seconds": seconds,
+                "disks": sorted(disks, key=lambda s: (s or "").casefold())}
 
     def set_notes(self, obj_type: str, oid: int, text: str) -> None:
         table = {"file": "files", "folder": "folders", "disk": "disks"}[obj_type]
@@ -369,7 +409,8 @@ class Library:
         return self.con.execute("INSERT INTO baskets(name, created) VALUES(?,?)", (name.strip(), now_iso())).lastrowid
 
     def rename_basket(self, bid: int, name: str) -> None:
-        self.con.execute("UPDATE baskets SET name=? WHERE id=?", (name.strip(), bid))
+        with db.Tx(self.con):
+            self.con.execute("UPDATE baskets SET name=?, origin='' WHERE id=?", (name.strip(), bid))
 
     def delete_basket(self, bid: int) -> None:
         with db.Tx(self.con):
@@ -378,12 +419,16 @@ class Library:
 
     def basket_add(self, bid: int, fids: list[int]) -> None:
         with db.Tx(self.con):
+            if fids:
+                self.con.execute("UPDATE baskets SET origin='' WHERE id=?", (bid,))
             for f in fids:
                 self.con.execute("INSERT OR IGNORE INTO basket_items(basket_id,file_id,added) VALUES(?,?,?)",
                                  (bid, f, now_iso()))
 
     def basket_remove(self, bid: int, fids: list[int]) -> None:
         with db.Tx(self.con):
+            if fids:
+                self.con.execute("UPDATE baskets SET origin='' WHERE id=?", (bid,))
             for f in fids:
                 self.con.execute("DELETE FROM basket_items WHERE basket_id=? AND file_id=?", (bid, f))
 

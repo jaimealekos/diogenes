@@ -161,13 +161,12 @@ class TestDeleteDiskAndClosed(LibraryTest):
         other = self.add_disk(name="Disco B", serial="SERIAL-B", uuid="uuid-b")
         self.lib.add_backup(did, volume(), "uuid-c")
         self.lib.add_backup(other, volume(), "uuid-d")
-        self.lib.thc = sqlite3.connect(":memory:")
-        self.lib.thc.executescript(db.THUMBS_SCHEMA)
-        self.addCleanup(self.lib.thc.close)
+        thcon = sqlite3.connect(":memory:")
+        thcon.executescript(db.THUMBS_SCHEMA)
         vcon = sqlite3.connect(":memory:")
         vcon.executescript(db.VECTORS_SCHEMA)
-        self.addCleanup(vcon.close)
-        with patch.object(db, "vectors", lambda *a, **k: vcon):
+        with patch.object(db, "thumbs", lambda *a, **k: thcon), \
+                patch.object(db, "vectors", lambda *a, **k: vcon):
             self.lib.delete_disk(did)
         self.assertEqual(self.lib.backups(did), [])
         self.assertEqual(len(self.lib.backups(other)), 1)

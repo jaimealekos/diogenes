@@ -7,9 +7,6 @@ import sys
 import traceback
 
 
-SKIN = "libro"   # único aspecto del programa (el selector de skins se quitó el 04/12/2026)
-
-
 def run() -> int:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMessageBox
@@ -28,11 +25,11 @@ def run() -> int:
     app.setOrganizationName("Diogenes")
     app.setStyle("Fusion")
 
+    from ..core.settings import Settings
     from . import skin as S
-    sk = S.load(SKIN)
-    app.setStyleSheet(sk.stylesheet())
-    app.setFont(sk.font())
-    app.setWindowIcon(sk.app_icon())
+    from .appearance import Appearance
+    appearance = Appearance(app, Settings()["appearance"])
+    app.setWindowIcon(S.current().app_icon())
 
     def excepthook(t, v, tb):
         msg = "".join(traceback.format_exception(t, v, tb))
@@ -53,6 +50,6 @@ def run() -> int:
     sys.excepthook = excepthook
 
     from .mainwindow import MainWindow
-    w = MainWindow()
+    w = MainWindow(appearance)
     w.show()
     return app.exec()

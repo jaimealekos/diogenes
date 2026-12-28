@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLi
 
 from ..core.query import FLAG_HELP, compose, decompose
 from . import skin as S
+from .appearance import set_icon
 from .common import button, head, label
 
 # Opciones con operador y valor numérico.
@@ -87,7 +88,7 @@ class ConditionRow(QWidget):
         self.holder_lay.setSpacing(6)
         lay.addWidget(self.holder, 3)
         self.remove_btn = QToolButton()
-        self.remove_btn.setText("×")
+        set_icon(self.remove_btn, "close")
         self.remove_btn.setToolTip("Quitar esta condición")
         self.remove_btn.clicked.connect(lambda: self.removed.emit())
         lay.addWidget(self.remove_btn)
@@ -199,36 +200,36 @@ class AdvancedSearchDialog(QDialog):
         self.resize(640, 520)
         self.rows: list[ConditionRow] = []
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(12)
 
         form = QFormLayout()
-        form.setHorizontalSpacing(14)
+        form.setHorizontalSpacing(16)
         self.words = QLineEdit()
-        self.words.setPlaceholderText('palabras o "frase exacta"')
+        self.words.setPlaceholderText('Palabras o "frase exacta"')
         self.exclude = QLineEdit()
-        self.exclude.setPlaceholderText("palabras separadas por espacios")
-        form.addRow("buscar en nombres y carpetas", self.words)
-        form.addRow("excluir palabras", self.exclude)
+        self.exclude.setPlaceholderText("Palabras separadas por espacios")
+        form.addRow("Buscar en nombres y carpetas", self.words)
+        form.addRow("Excluir palabras", self.exclude)
         lay.addLayout(form)
 
-        lay.addWidget(head("condiciones"))
+        lay.addWidget(head("Condiciones"))
         self.rows_box = QWidget()
         self.rows_lay = QVBoxLayout(self.rows_box)
         self.rows_lay.setContentsMargins(0, 0, 0, 0)
         self.rows_lay.setSpacing(6)
         lay.addWidget(self.rows_box)
-        lay.addWidget(button("+ añadir condición", cb=lambda: self._add_row()))
+        lay.addWidget(button("Añadir condición", "plus", cb=lambda: self._add_row()), 0, Qt.AlignmentFlag.AlignLeft)
 
         oform = QFormLayout()
-        oform.setHorizontalSpacing(14)
+        oform.setHorizontalSpacing(16)
         self.order = QComboBox()
         for name, data in ORDERS:
             self.order.addItem(name, data)
-        oform.addRow("ordenar por", self.order)
+        oform.addRow("Ordenar por", self.order)
         lay.addLayout(oform)
 
-        lay.addWidget(head("orden resultante"))
+        lay.addWidget(head("Orden resultante"))
         self.preview = label("", "Dim", wrap=True)
         self.preview.setFont(S.current().font())
         self.preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -237,8 +238,8 @@ class AdvancedSearchDialog(QDialog):
 
         bl = QHBoxLayout()
         bl.addStretch(1)
-        cancel = button("cancelar", cb=self.reject)
-        search = button("buscar", obj="Primary", cb=self.accept)
+        cancel = button("Cancelar", cb=self.reject)
+        search = button("Buscar", obj="Primary", cb=self.accept)
         search.setDefault(True)
         bl.addWidget(cancel)
         bl.addWidget(search)
@@ -281,6 +282,7 @@ class AdvancedSearchDialog(QDialog):
         self.preview.setText(self.query_text())
 
     def query_text(self) -> str:
-        excluded = self.exclude.text().split()
+        excluded = [w.lstrip("-") for w in self.exclude.text().split()]
+        excluded = [w for w in excluded if w]
         conditions = [(r.flag.currentData(), r.value_text()) for r in self.rows]
         return compose(self.words.text(), excluded, conditions, self.order.currentData())

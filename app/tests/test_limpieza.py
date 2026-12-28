@@ -36,15 +36,17 @@ class TestSkinLibro(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_carga_libro_sin_layout_ni_efectos(self):
-        sk = S.load("libro")
+        sk = S.load()
         self.assertEqual(sk.dir.name, "libro")
         self.assertFalse(hasattr(sk, "layout"))
         self.assertFalse(hasattr(sk, "effects"))
 
-    def test_el_nombre_ya_no_elige_otra_skin(self):
-        sk = S.load("otra")
-        self.assertEqual(sk.dir.name, "libro")
-        S.load("libro")
+    def test_noche_y_dia_tienen_los_mismos_papeles_y_hoja_completa(self):
+        night, day = S.load("night"), S.load("day")
+        self.assertEqual(set(night.colors), set(day.colors))
+        self.assertNotEqual(night.hex("background"), day.hex("background"))
+        for sk in (night, day):
+            self.assertNotIn("{{", sk.stylesheet())
 
 
 class TestRestosDelAspectoAntiguo(unittest.TestCase):
@@ -82,7 +84,7 @@ class TestModulosGui(unittest.TestCase):
         script = (
             "import sys; sys.path.insert(0,'app'); "
             "from PySide6.QtWidgets import QApplication; a=QApplication([]); "
-            "from diogenes.gui import skin as S; S.load('libro'); "
+            "from diogenes.gui import skin as S; S.load(); "
             "from diogenes.gui.mainwindow import MainWindow; w=MainWindow(); print('ok')")
         env = dict(os.environ, DIOGENES_DATA="", QT_QPA_PLATFORM="offscreen")
         with tempfile.TemporaryDirectory() as tmp:

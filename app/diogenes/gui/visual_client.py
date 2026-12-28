@@ -23,6 +23,8 @@ class VisualClient(QObject):
         self.buf = b""
         self._available: bool | None = None
         self._missing = missing
+        self._closing = False
+        self._error_emitted = False
 
     def available(self) -> bool:
         if self._available is None:
@@ -46,6 +48,7 @@ class VisualClient(QObject):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             return
         self.ready = False
+        self._error_emitted = False
         p = QProcess(self)
         p.setProgram(paths.python_exe(console=False))
         p.setArguments(["-u", "-m", "diogenes", "worker", "visual-server"])
@@ -55,18 +58,34 @@ class VisualClient(QObject):
         p.setProcessEnvironment(env)
         p.readyReadStandardOutput.connect(self._read)
         p.finished.connect(self._died)
+        error_signal = getattr(p, "errorOccurred", None)
+        if error_signal is not None:
+            error_signal.connect(self._proc_error)
         self.proc = p
         p.start()
 
-    def _died(self, *a):
+    def _fail(self, msg: str):
         self.ready = False
-        for rid, cb in list(self.callbacks.items()):
-            try:
-                cb([])
-            except Exception:
-                pass
         self.callbacks.clear()
         self.queue.clear()
+        if not self._error_emitted and not self._closing:
+            self._error_emitted = True
+            self.error.emit(msg)
+
+    def _proc_error(self, err):
+        if err != QProcess.ProcessError.FailedToStart or self._closing:
+            return
+        detail = self.proc.errorString() if self.proc is not None and hasattr(self.proc, "errorString") else ""
+        self._fail(f"No se pudo arrancar el servidor de búsqueda visual"
+                   f"{': ' + detail if detail else ''}. Vuelve a intentarlo.")
+
+    def _died(self, *a):
+        if self._closing:
+            self.ready = False
+            self.callbacks.clear()
+            self.queue.clear()
+            return
+        self._fail("El servidor de búsqueda visual se cerró inesperadamente. Vuelve a intentarlo.")
 
     def _read(self):
         self.buf += bytes(self.proc.readAllStandardOutput())
@@ -86,7 +105,7 @@ class VisualClient(QObject):
                 if cb:
                     cb(ev.get("ids", []))
             elif ev.get("ev") == "error":
-                self._died()
+                self._fail(ev.get("msg") or "El servidor de búsqueda visual falló. Vuelve a intentarlo.")
 
     def _send(self, obj):
         if self.proc:
@@ -97,6 +116,7 @@ class VisualClient(QObject):
             cb([])
             return
         self._ensure()
+        self._error_emitted = False
         self.n += 1
         self.callbacks[self.n] = cb
         if self.ready:
@@ -109,6 +129,7 @@ class VisualClient(QObject):
             self._send({"reload": True})
 
     def shutdown(self):
+        self._closing = True
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             self.proc.kill()
             self.proc.waitForFinished(2000)

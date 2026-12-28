@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QListWidget, QListWidgetItem,
                                QMessageBox, QRadioButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from ..core import drives
+from ..core import drives, model_access
 from ..core.backup_status import disk_backup_status
 from ..core.mirror import SPACE_MARGIN, first_level_match
 from ..core.util import fmt_date, fmt_int, fmt_missing, fmt_size
@@ -159,6 +159,23 @@ def _root_folders(root: str) -> list[str]:
         return []
 
 
+def _reread_volume(vol):
+    """Vuelve a leer el volumen elegido; None si ya no está o no es el mismo."""
+    try:
+        volumes = drives.list_volumes(with_bus=False)
+    except OSError:
+        return None
+    for cur in volumes:
+        if cur.letter != vol.letter:
+            continue
+        if (getattr(cur, "serial", None) == getattr(vol, "serial", None)
+                and getattr(cur, "uuid", None) == getattr(vol, "uuid", None)
+                and getattr(cur, "total", None) == getattr(vol, "total", None)):
+            return cur
+        return None
+    return None
+
+
 class AssignBackupDialog(QDialog):
     """Asignar a un disco un disco de copia, o adoptar uno que ya tiene contenido."""
 
@@ -171,11 +188,13 @@ class AssignBackupDialog(QDialog):
         self.disk = self.lib.disk(disk_id)
         self.result_bid: int | None = None
         self._candidate: Candidate | None = None
+        self._a_letter: str | None = None
+        self._clone_resolved = False
         _frame(self, "Disco de copia", 680, 540)
         self.lay = QVBoxLayout(self)
-        self.lay.setContentsMargins(16, 14, 16, 14)
+        self.lay.setContentsMargins(24, 20, 24, 20)
         name = self.disk["name"] if self.disk is not None else "A"
-        self.lay.addWidget(head(f"disco de copia de «{name}»"))
+        self.lay.addWidget(head(f"Disco de copia de «{name}»"))
         self.intro = label(
             f"Conecta por USB el disco de copia. Debe tener al menos la capacidad de «{name}» "
             f"({fmt_size(self.disk['total_bytes'] if self.disk is not None else 0)}).", "Dim", wrap=True)
@@ -190,7 +209,7 @@ class AssignBackupDialog(QDialog):
         self.list.setSpacing(4)
         self.list.currentRowChanged.connect(self._update_next)
         p1.addWidget(self.list, 1)
-        self.empty = label("No veo ningún disco USB libre. Conéctalo y espera unos segundos.",
+        self.empty = label("No hay ningún disco USB libre. Conecta el disco de copia y espera unos segundos.",
                            "Dim", wrap=True)
         p1.addWidget(self.empty)
         self.stack.addWidget(page1)
@@ -202,10 +221,10 @@ class AssignBackupDialog(QDialog):
 
         bl = QHBoxLayout()
         bl.addStretch(1)
-        self.cancel = button("cancelar", cb=self.reject)
-        self.back = button("atrás", cb=self._back)
-        self.next = button("siguiente", obj="Primary", cb=self._next)
-        self.assign = button("asignar", obj="Primary", cb=self._assign_page2)
+        self.cancel = button("Cancelar", cb=self.reject)
+        self.back = button("Atrás", cb=self._back)
+        self.next = button("Siguiente", obj="Primary", cb=self._next)
+        self.assign = button("Asignar", obj="Primary", cb=self._assign_page2)
         for b in (self.cancel, self.back, self.next, self.assign):
             bl.addWidget(b)
         self.lay.addLayout(bl)
@@ -227,7 +246,7 @@ class AssignBackupDialog(QDialog):
             return
         self.list.clear()
         cands = backup_candidates(self.state.volumes, self.disk, self.state.unknown_volumes(),
-                                  self.state.letter(self.disk_id))
+                                  self._a_letter_now())
         sk = S.current()
         for c in cands:
             v = c.vol
@@ -242,7 +261,7 @@ class AssignBackupDialog(QDialog):
             it.setData(Qt.ItemDataRole.UserRole, c)
             if not c.ok:
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-                it.setForeground(sk.c("dim"))
+                it.setForeground(sk.c("text-secondary"))
             self.list.addItem(it)
         self.empty.setVisible(not cands)
         if cands:
@@ -272,6 +291,8 @@ class AssignBackupDialog(QDialog):
         if c is None or not c.ok:
             return
         self._candidate = c
+        if not self._resolve_clone_original():
+            return
         try:
             entries = _root_entries(c.vol.root)
         except OSError:
@@ -285,8 +306,8 @@ class AssignBackupDialog(QDialog):
 
     def _build_page2(self, cand: Candidate):
         _clear(self.page2_lay)
-        self.page2_lay.addWidget(head("este disco ya tiene contenido"))
-        a_letter = self.state.letter(self.disk_id)
+        self.page2_lay.addWidget(head("Este disco ya tiene contenido"))
+        a_letter = self._a_letter_now()
         matches = []
         if a_letter:
             try:
@@ -299,7 +320,7 @@ class AssignBackupDialog(QDialog):
             for rel, matched, total in matches:
                 folder = rel.rstrip("\\")
                 where = ("la raíz del disco" if not rel else f"«{folder}»")
-                rb = QRadioButton(f"la copia está en {where} — {matched} de {total} nombres coinciden")
+                rb = QRadioButton(f"La copia está en {where} — {matched} de {total} nombres coinciden")
                 rb.setProperty("mirror_dir", rel)
                 radios.append(rb)
                 self.page2_lay.addWidget(rb)
@@ -309,16 +330,16 @@ class AssignBackupDialog(QDialog):
             else:
                 note = f"No se pudo comparar con «{name}»; elige dónde está la copia."
             self.page2_lay.addWidget(label(note, "Dim", wrap=True))
-            rb = QRadioButton("la copia está en la raíz del disco")
+            rb = QRadioButton("La copia está en la raíz del disco")
             rb.setProperty("mirror_dir", "")
             radios.append(rb)
             self.page2_lay.addWidget(rb)
             for folder in sorted(_root_folders(cand.vol.root), key=str.casefold):
-                rb = QRadioButton(f"la copia está en «{folder}»")
+                rb = QRadioButton(f"La copia está en «{folder}»")
                 rb.setProperty("mirror_dir", folder + "\\")
                 radios.append(rb)
                 self.page2_lay.addWidget(rb)
-        last = QRadioButton(f"no es una copia de «{name}»: al completar la copia, su contenido se apartará "
+        last = QRadioButton(f"No es una copia de «{name}»: al completar la copia, su contenido se apartará "
                             f"a .diogenes_backup\\retirados")
         last.setProperty("mirror_dir", "")
         self.page2_lay.addWidget(last)
@@ -340,14 +361,56 @@ class AssignBackupDialog(QDialog):
     def _assign_page2(self):
         self._assign(self._selected_mirror())
 
+    def _a_letter_now(self) -> str | None:
+        return self._a_letter if self._a_letter is not None else self.state.letter(self.disk_id)
+
+    def _ask_original(self, clones):
+        """Pregunta cuál de los clones es el disco original; nunca se supone."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Disco original")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"Hay {len(clones)} discos conectados con la identidad de «{self.disk['name']}». "
+                    f"¿Cuál es el original?")
+        buttons = {}
+        for v in clones:
+            label = f"{v.letter}  {getattr(v, 'label', '') or '(sin etiqueta)'}".strip()
+            buttons[box.addButton(label, QMessageBox.ButtonRole.AcceptRole)] = v
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return buttons.get(box.clickedButton())
+
+    def _resolve_clone_original(self) -> bool:
+        a_uuid = self.disk["uuid"] or ""
+        clones = [v for v in getattr(self.state, "volumes", []) if a_uuid and v.uuid == a_uuid]
+        if len(clones) < 2 or self._clone_resolved:
+            return True
+        chosen = self._ask_original(clones)
+        if chosen is None:
+            return False
+        self._a_letter = chosen.letter
+        self._clone_resolved = True
+        connected = getattr(self.state, "connected", None)
+        if isinstance(connected, dict):
+            connected[self.disk_id] = chosen
+        return True
+
     def _assign(self, mirror_dir: str):
         if self._candidate is None or self.disk is None:
             return
+        if not self._resolve_clone_original():
+            return
         vol = self._candidate.vol
-        if self.state.letter(self.disk_id) == vol.letter:
+        if self._a_letter_now() == vol.letter:
             QMessageBox.warning(self, "Disco de copia",
                                 f"Ese es el disco «{self.disk['name']}» que está en el catálogo; elige el otro.")
             return
+        current = _reread_volume(vol)
+        if current is None:
+            QMessageBox.warning(self, "Disco de copia",
+                                f"El disco en {vol.letter} ya no es el elegido. Comprueba que sigue conectado "
+                                f"y vuelve a intentarlo.")
+            return
+        vol = current
         a_key = self.disk["uuid"] or str(self.disk_id)
         new_uuid = None
         if vol.uuid and vol.copy_of == a_key and self.lib.backup_by_uuid(vol.uuid) is None:
@@ -356,7 +419,7 @@ class AssignBackupDialog(QDialog):
         written = drives.write_id_file(vol.root, new_uuid, name=f"copia de {self.disk['name']}", copy_of=a_key)
         if written is None:
             QMessageBox.warning(self, "Disco de copia",
-                                f"No se pudo escribir en {vol.letter}\\. ¿Está protegido contra escritura?")
+                                f"No se pudo escribir en {vol.letter}\\. Comprueba que no está protegido contra escritura.")
             return
         try:
             bid = self.lib.add_backup(self.disk_id, vol, new_uuid, mirror_dir)
@@ -365,7 +428,7 @@ class AssignBackupDialog(QDialog):
             return
         self.result_bid = bid
         self.state.poll(force=True)
-        if self.state.letter(self.disk_id):
+        if self._a_letter_now():
             self.jobs.add("mirror-check", self.disk_id, self.disk["name"], backup_id=bid)
         self.state.catalog_changed.emit()
         self.accept()
@@ -383,12 +446,12 @@ class BackupSection(QWidget):
         self._loading = False
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(0, 0, 0, 0)
-        self.lay.setSpacing(6)
-        self.lay.addWidget(head("copia de seguridad"))
-        self.closed = QCheckBox("disco completado (ya no se le añadirá material)")
+        self.lay.setSpacing(8)
+        self.lay.addWidget(head("Copia de seguridad"))
+        self.closed = QCheckBox("Disco completado (ya no se le añadirá material)")
         self.closed.toggled.connect(self._closed_changed)
         self.lay.addWidget(self.closed)
-        self.offsite = QCheckBox("tiene una copia correcta y estable fuera de casa (marcada a mano)")
+        self.offsite = QCheckBox("Tiene una copia correcta y estable fuera de casa (marcada a mano)")
         self.offsite.setToolTip("Para discos cuya copia ya existe pero no se va a conectar aquí: "
                                 "cuentan como copia al día y no se recuerdan.")
         self.offsite.toggled.connect(self._offsite_changed)
@@ -398,7 +461,7 @@ class BackupSection(QWidget):
         self.body_lay.setContentsMargins(0, 0, 0, 0)
         self.body_lay.setSpacing(6)
         self.lay.addWidget(self.body)
-        self.lay.addWidget(button("+ añadir disco de copia", cb=self._add))
+        self.lay.addWidget(button("Añadir disco de copia", "plus", cb=self._add), 0, Qt.AlignmentFlag.AlignLeft)
         self._links = [(state.connected_changed, self.refresh),
                        (jobs.finished, self._job_finished),
                        (state.catalog_changed, self.refresh)]
@@ -460,9 +523,9 @@ class BackupSection(QWidget):
         b_on = vol is not None
         status = disk_backup_status(d, [b], now)
         line = backup_line(b, b_letter, status.glyph)
-        color = {"none": sk.hex("dim"), "ok": sk.hex("accent"), "stale": sk.hex("accent2"),
-                 "error": sk.hex("danger")}.get(status.mark, sk.hex("dim"))
-        html = f'<span style="color:{color}">{line[:1]}</span>{line[1:]}'
+        color = {"none": sk.hex("text-secondary"), "ok": sk.hex("accent-text"), "stale": sk.hex("warning-text"),
+                 "error": sk.hex("error-text")}.get(status.mark, sk.hex("text-secondary"))
+        html = f'<span style="color:{color}">{line[1:].strip()}</span>'
         box = QWidget()
         box_lay = QVBoxLayout(box)
         box_lay.setContentsMargins(0, 0, 0, 0)
@@ -471,9 +534,9 @@ class BackupSection(QWidget):
         actions = backup_actions(b, a_on, b_on)
         row = QHBoxLayout()
         row.setSpacing(4)
-        for text, key in (("comprobar", "check"), ("completar copia", "copy"),
-                          ("verificar a fondo", "verify"), ("vaciar retirados", "empty_trash"),
-                          ("usar como disco principal", "promote"), ("quitar", "remove")):
+        for text, key in (("Comprobar", "check"), ("Completar copia", "copy"),
+                          ("Verificar a fondo", "verify"), ("Vaciar retirados", "empty_trash"),
+                          ("Usar como disco principal", "promote"), ("Quitar", "remove")):
             btn = button(text, obj="Flat", cb=lambda k=key, bb=b, vv=vol: self._action(k, bb, vv))
             btn.setEnabled(actions[key])
             if not actions[key]:
@@ -522,9 +585,11 @@ class BackupSection(QWidget):
                 return
         if key == "empty_trash":
             letter = vol.letter if vol is not None else "el disco de copia"
+            warning = ("" if (b["state"] or "") == "ok" else
+                       " La copia no está al día: lo que hay en retirados puede ser la única versión de esos ficheros.")
             r = QMessageBox.question(
                 self, "Vaciar retirados",
-                f"Se borrarán definitivamente {fmt_size(b['trash_bytes'])} de retirados en {letter}. "
+                f"Se borrarán definitivamente {fmt_size(b['trash_bytes'])} de retirados en {letter}.{warning} "
                 f"No se puede deshacer.", defaultButton=QMessageBox.StandardButton.No)
             if r != QMessageBox.StandardButton.Yes:
                 return
@@ -556,11 +621,19 @@ class BackupSection(QWidget):
             defaultButton=QMessageBox.StandardButton.No)
         if r != QMessageBox.StandardButton.Yes:
             return
+        current = _reread_volume(vol)
+        if current is None:
+            QMessageBox.warning(self, "Usar como disco principal",
+                                f"El disco en {letter} ya no es el elegido. Comprueba que sigue conectado "
+                                f"y vuelve a intentarlo.")
+            return
+        vol = current
         new_uuid = uuidlib.uuid4().hex
         if drives.write_id_file(vol.root, new_uuid, name=d["name"]) is None:
             QMessageBox.warning(self, "Usar como disco principal",
-                                f"No se pudo escribir en {letter}\\. ¿Está protegido contra escritura?")
+                                f"No se pudo escribir en {letter}\\. Comprueba que no está protegido contra escritura.")
             return
+        model_access.carry_rules(self.state.settings, d["uuid"], new_uuid)
         self.lib.promote_backup(b["id"], vol, new_uuid)
         self.state.poll(force=True)
         self.state.catalog_changed.emit()

@@ -105,21 +105,29 @@ def read_id_file(root: str) -> str | None:
 
 def write_id_file(root: str, disk_uuid: str | None = None, name: str = "",
                   copy_of: str | None = None) -> str | None:
-    """Escribe el fichero de identidad oculto. Devuelve el uuid o None si no se pudo."""
+    """Escribe el fichero de identidad oculto (temporal, fsync y reemplazo atómico)."""
     disk_uuid = disk_uuid or uuidlib.uuid4().hex
     data = {"uuid": disk_uuid, "catalogo": "Diogenes", "nombre": name, "creado": now_iso()}
     if copy_of is not None:
         data["rol"] = "copia"
         data["copia_de"] = copy_of
     p = os.path.join(root, ID_FILE)
+    tmp = p + f".{os.getpid()}.{uuidlib.uuid4().hex[:8]}.tmp"
     try:
-        if os.path.exists(p):
-            _k32.SetFileAttributesW(p, 0x80)  # normal, para poder sobrescribir
-        with open(p, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(p):
+            _k32.SetFileAttributesW(p, 0x80)  # normal, para poder reemplazar
+        os.replace(tmp, p)
         _k32.SetFileAttributesW(p, 0x02)  # oculto
         return disk_uuid
     except Exception:
+        try:
+            os.remove(tmp)
+        except FileNotFoundError:  # el temporal no llegó a crearse
+            return None
         return None
 
 

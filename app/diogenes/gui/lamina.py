@@ -1,4 +1,4 @@
-"""Panel del frontispicio (skin «libro»): lámina de grabado que cuenta lo que hace el programa.
+"""Caja de título y lámina de grabado que cuenta lo que hace el programa.
 
 El guion completo está en web/laminas/js/laminas.js. `choose` decide qué lámina toca (función pura, probada);
 `PlatePanel` la pinta con su marco, su pie y el progreso, con fundido entre láminas, un
@@ -12,11 +12,12 @@ import math
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QFont, QFontMetricsF, QImage, QPainter, QPen
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QFontMetricsF, QImage, QPainter, QPen
+from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
 from . import skin as S
+from .logo import TitleButton
 from .movimiento import Motion
 
 # Eventos con duración (s), por prioridad: (evento, segundos, lámina, estado)
@@ -48,7 +49,12 @@ TICK_MS = 66                # ~15 fotogramas por segundo para el movimiento de l
 SCALE_STEP = 0.05           # la escala de trabajo se redondea a este paso (no recalcular en cada píxel)
 PLATE_W = 744               # ancho de la lámina original
 PLATE_RATIO = 2 / 3         # ancho / alto del marco
-PROGRESS_W = 300
+# Caja de título del manual, medida desde el borde de la ventana: centro del nombre y filete.
+TITLE_CENTER = 36
+TITLE_BOTTOM = 65
+STATUS_GAP = 12                # hueco mínimo entre el nombre y el estado de los discos
+PLATE_GAP = 16                 # aire entre el filete y la lámina, y entre la lámina y su pie
+CAPTION_H = 76                 # título, estado, pie y filete de progreso
 
 
 @dataclass
@@ -68,7 +74,7 @@ def _job_choice(j) -> Choice | None:
     label = getattr(j, "label", "") or ""
     pie = " · ".join(x for x in (name, label) if x)
     if j.kind == "componentes":
-        return Choice("alforja", "Preparando el equipaje", j.label or "descargando componentes",
+        return Choice("alforja", "Descargando", j.label or "descargando componentes",
                       j.frac if j.total else None)
     if "esperando" in msg:
         return Choice("camino", "Esperando un disco", f"Esperando a que vuelva {name}".strip(), None)
@@ -78,6 +84,8 @@ def _job_choice(j) -> Choice | None:
         return Choice("tablillas", "Miniaturas", pie, frac)
     if j.kind == "whisper":
         return Choice("leccion", "Transcribiendo", pie, frac)
+    if j.kind == "passages":
+        return Choice("tablillas", "Preparando la búsqueda por voz", label, frac)
     if j.kind == "visual":
         return Choice("muchacho", "Huellas visuales", pie, frac)
     if j.kind in MIRROR_PLATES:
@@ -98,13 +106,15 @@ def choose(events: dict, jobs, now: float, hour: int, idle_s: float, page: int, 
     if page == 1:
         return Choice("reloj", "Jornadas", "Los días de rodaje")
     if empty:
-        return Choice("sol", "Catálogo vacío", "Conecta un disco y pulsa «añadir disco»")
+        return Choice("sol", "Catálogo vacío", "Conecta un disco y pulsa «Añadir disco»")
     if hour >= NIGHT_FROM or hour < NIGHT_TO or idle_s >= IDLE_SLEEP_S:
         return Choice("dormido", "En reposo", "Sin trabajos en marcha")
     return Choice("sol", "En reposo", "Todo catalogado")
 
 
 class PlatePanel(QWidget):
+    status_fits_changed = Signal(bool)   # si el estado de los discos cabe junto al nombre
+
     def __init__(self, jobs_fn, empty_fn=lambda: False, parent=None):
         super().__init__(parent)
         self.jobs_fn = jobs_fn
@@ -119,13 +129,23 @@ class PlatePanel(QWidget):
         self.changed_at = 0.0
         self._cache: dict[str, QImage] = {}
         self._motion: dict[str, Motion] = {}
+        self.title = TitleButton(self)
+        self.status = QLabel(self)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.status.setStyleSheet(f"font-size: {S.current().px('font-size-1')}px")
+        self.status_variants: tuple[str, ...] = ()   # de más a menos líneas
+        self.status_fits = False
         self.plate_w = 0.0          # ancho del marco en el último pintado
+        self._shown = None          # última combinación pintada, para no repintar lo mismo
         self.t0 = time.monotonic()
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(360)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(TICK_MS)
+
+    def natural_height(self, width: int) -> int:
+        """Alto con la lámina entera a todo el ancho; con menos, la lámina se recorta por arriba y por abajo."""
+        return int(TITLE_BOTTOM - self.y() + 2 * PLATE_GAP + width / PLATE_RATIO + CAPTION_H)
 
     # ---------------------------------------------------------------- interfaz
     def say(self, text: str, ms: int = 9000):
@@ -142,6 +162,41 @@ class PlatePanel(QWidget):
         self.page = i
         self.last_activity = time.monotonic()
         self._tick()
+
+    def _place_title(self):
+        self.title.fit(self.width())
+        self.title.move(0, TITLE_CENTER - self.y() - self.title.height() // 2)
+        self._place_status()
+
+    def set_status(self, variants: tuple[str, ...], tip: str):
+        """Estado de los discos, a la derecha del nombre: se ve la primera variante que quepa."""
+        self.status_variants = variants
+        self.status.setToolTip(tip)
+        self._place_status()
+
+    def _place_status(self):
+        room = self.width() - self.title.width() - STATUS_GAP
+        fits = False
+        for text in self.status_variants:
+            self.status.setText(text)
+            size = self.status.sizeHint()
+            fits = size.width() <= room
+            if fits:
+                self.status.setGeometry(self.width() - size.width(), TITLE_CENTER - self.y() - size.height() // 2,
+                                        size.width(), size.height())
+                break
+        self.status.setVisible(fits)
+        if fits != self.status_fits:
+            self.status_fits = fits
+            self.status_fits_changed.emit(fits)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_title()
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self._place_title()
 
     # ---------------------------------------------------------------- estado
     def _image(self, key: str) -> QImage | None:
@@ -174,76 +229,41 @@ class PlatePanel(QWidget):
         now = time.monotonic()
         c = choose(self.events, self.jobs_fn(), now, time.localtime().tm_hour,
                    now - self.last_activity, self.page, self.empty_fn())
-        changed = self.cur is None or c.plate != self.cur.plate
-        if changed:
+        plate_changed = self.cur is None or c.plate != self.cur.plate
+        if plate_changed:
             self.prev_img = self.img
             self.changed_at = now
+        active = self.window().isActiveWindow()
         # en segundo plano la lámina se queda quieta (no gasta procesador); solo cambia de lámina
-        if changed or self.img is None or self.window().isActiveWindow():
+        if plate_changed or self.img is None or active:
             self.img = self._frame(c.plate, now)
         self.cur = c
-        self.update()
+        caption = self.text if self.text and now < self.text_until else c.caption
+        fading = self.prev_img is not None and now - self.changed_at < FADE_S
+        key = (c, self.img.cacheKey() if self.img is not None else None,
+               self.prev_img.cacheKey() if self.prev_img is not None else None,
+               fading, caption)
+        if active or key != self._shown:
+            self._shown = key
+            self.update()
 
     # ---------------------------------------------------------------- pintura
-    def _font(self, delta=0.0, italic=False, caps=False, spacing=0.0) -> QFont:
-        sk = S.current()
-        f = QFont(sk.family)
-        f.setPointSizeF(sk.font_size + delta)
-        f.setItalic(italic)
-        if caps:
-            f.setCapitalization(QFont.Capitalization.SmallCaps)
-        if spacing:
-            f.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 100 + spacing)
-        return f
-
     def paintEvent(self, e):
         sk = S.current()
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
                          | QPainter.RenderHint.TextAntialiasing)
         W, H = self.width(), self.height()
-        head_h = self._paint_head(p, sk, W)
-        cap_h = 100
-        avail_h = H - head_h - cap_h - 20
-        ph = max(120, avail_h)
-        pw = min(W - 30, ph * PLATE_RATIO)
-        ph = pw / PLATE_RATIO
-        x = (W - pw) / 2
-        y = head_h + 12
-        frame = QRectF(x, y, pw, ph)
-        self.plate_w = pw
+        head_h = TITLE_BOTTOM - self.y()
+        p.fillRect(QRectF(0, head_h, W, 1), sk.c("rule-strong"))
+        ph = min(W / PLATE_RATIO, max(120, H - head_h - 2 * PLATE_GAP - CAPTION_H))
+        frame = QRectF(0, head_h + PLATE_GAP, W, ph)
+        self.plate_w = W
         self._paint_plate(p, sk, frame)
-        self._paint_caption(p, sk, W, frame.bottom() + 14)
+        self._paint_caption(p, sk, W, frame.bottom() + PLATE_GAP - 4)
         p.end()
 
-    def _paint_head(self, p, sk, W) -> float:
-        """Título «Diógenes» en versalitas con la ó de rúbrica; subtítulo en cursiva si cabe."""
-        f_title = self._font(6, caps=True, spacing=24)
-        fm = QFontMetricsF(f_title)
-        h = fm.height() + 8
-        p.setFont(f_title)
-        x = 0.0
-        for ch in "Diógenes":
-            p.setPen(sk.c("accent") if ch == "ó" else sk.c("fg_strong"))
-            p.drawText(QRectF(x, 0, 60, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ch)
-            x += fm.horizontalAdvance(ch)
-        f_sub = self._font(-1, italic=True)
-        sub = "archivo de material audiovisual"
-        if x + 14 + QFontMetricsF(f_sub).horizontalAdvance(sub) <= W:
-            p.setFont(f_sub)
-            p.setPen(sk.c("dim"))
-            p.drawText(QRectF(0, 0, W, h), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, sub)
-        p.setPen(QPen(sk.c("border"), 1))
-        p.drawLine(0, int(h), W, int(h))
-        return h
-
     def _paint_plate(self, p, sk, frame: QRectF):
-        ink = sk.c("fg")
-        p.setPen(QPen(ink, 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(frame.adjusted(-8, -8, 8, 8))
-        p.drawRect(frame.adjusted(-6, -6, 6, 6))
-        p.drawRect(frame.adjusted(-0.5, -0.5, 0.5, 0.5))
         now = time.monotonic()
         fade = min(1.0, (now - self.changed_at) / FADE_S)
         if self.prev_img is not None and fade < 1.0:
@@ -259,7 +279,7 @@ class PlatePanel(QWidget):
                 p.setClipRect(QRectF(frame.left(), frame.top(), frame.width(), cut - frame.top()))
                 self._draw_img(p, self.img, frame, now, fade)
                 p.restore()
-                p.setPen(QPen(sk.c("dim"), 1))
+                p.setPen(QPen(sk.c("text-secondary"), 1))
                 p.drawLine(int(frame.left()), int(cut), int(frame.right()), int(cut))
 
     def _draw_img(self, p, img: QImage, frame: QRectF, now: float, opacity: float):
@@ -276,31 +296,30 @@ class PlatePanel(QWidget):
         p.setOpacity(1.0)
 
     def _paint_caption(self, p, sk, W, y):
-        """Pie: número de lámina, título, estado (con %), pie informativo y filete de progreso."""
+        """Pie, alineado con la lámina: título; estado (con %) y número; pie informativo y progreso."""
         c = self.cur
         if c is None:
             return
         num, title = (sk.plates.get(c.plate) or ["", "", ""])[1:3]
-        center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
-        p.setFont(self._font(-1, caps=True, spacing=18))
-        p.setPen(sk.c("dim"))
-        p.drawText(QRectF(0, y, W, 18), center, f"lámina {num}")
-        p.setFont(self._font(2, italic=True))
-        p.setPen(sk.c("fg"))
-        p.drawText(QRectF(0, y + 17, W, 22), center, f"{title}.")
-        state = c.state + (f" · {int(c.frac * 100)} %" if c.frac is not None else "")
-        p.setFont(self._font(0.5, caps=True, spacing=10))
-        p.setPen(sk.c("accent"))
-        p.drawText(QRectF(0, y + 42, W, 20), center, state)
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         caption = self.text if self.text and time.monotonic() < self.text_until else c.caption
-        f_cap = self._font(0, italic=True)
-        caption = QFontMetricsF(f_cap).elidedText(caption, Qt.TextElideMode.ElideMiddle, W - 8)
-        p.setFont(f_cap)
-        p.setPen(sk.c("dim"))
-        p.drawText(QRectF(0, y + 61, W, 20), center, caption)
+        state = c.state + (f" · {int(c.frac * 100)} %" if c.frac is not None else "")
+        plate = f"Lámina {num}"
+        plate_w = QFontMetricsF(sk.font(1)).horizontalAdvance(plate)
+        state_y = y + sk.px("line-height-3")
+        for text, font, role, h, w in (
+                (title, sk.font(3, "medium"), "text", sk.px("line-height-3"), W),
+                (state, sk.font(2, "medium"), "accent-text", sk.px("line-height-2"), W - plate_w - 12),
+                (caption, sk.font(1), "text-secondary", sk.px("line-height-1"), W)):
+            p.setFont(font)
+            p.setPen(sk.c(role))
+            p.drawText(QRectF(0, y, w, h), left,
+                       QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideMiddle, w))
+            y += h
+        p.setFont(sk.font(1))
+        p.setPen(sk.c("text-secondary"))
+        p.drawText(QRectF(0, state_y, W, sk.px("line-height-2")),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, plate)
         if c.frac is not None:
-            pw = min(PROGRESS_W, W - 40)
-            x0 = (W - pw) / 2
-            p.setPen(QPen(sk.c("border"), 1))
-            p.drawLine(int(x0), int(y + 88), int(x0 + pw), int(y + 88))
-            p.fillRect(QRectF(x0, y + 87, pw * c.frac, 3), sk.c("fg"))
+            p.fillRect(QRectF(0, y + 8, W, 3), sk.c("surface-3"))
+            p.fillRect(QRectF(0, y + 8, W * c.frac, 3), sk.c("accent"))

@@ -32,15 +32,17 @@ from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
 from .. import paths
 
 FEATURES = {"scan": ["ffmpeg"], "whisper": ["ffmpeg", "ia", "whisper"], "visual": ["ia", "clip-image", "clip-text"],
+            "phrases": ["ia", "phrases"],
             "all": ["ffmpeg", "ia", "whisper", "clip-image", "clip-text"]}
-ORDER = ["ffmpeg", "ia", "whisper", "clip-image", "clip-text"]
+ORDER = ["ffmpeg", "ia", "whisper", "clip-image", "clip-text", "phrases"]
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "componentes.json"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
 # LocalEntryNotFoundError hereda de FileNotFoundError, pero huggingface_hub la lanza cuando
 # la red cae durante hf_hub_download: es un fallo de red, no de disco.
+# hf_xet también lanza RuntimeError cuando falla la transferencia.
 _NETWORK_ERRORS = (urllib.error.URLError, httpx2.HTTPError, HfHubHTTPError, LocalEntryNotFoundError,
-                   ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError)
+                   ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError, RuntimeError)
 _DOWNLOAD_ERRORS = _NETWORK_ERRORS + (http.client.HTTPException,)
 
 _IA_CODE = ("import importlib.util as u,sys; sys.exit(0 if all(u.find_spec(m) for m in "
@@ -65,6 +67,33 @@ def _root(root: Path | None) -> Path:
     return Path(paths.ROOT if root is None else root)
 
 
+def _ia_marker(root: Path) -> Path:
+    return root / "runtime" / ".ia-ok"
+
+
+def _ia_fingerprint(root: Path) -> str:
+    """Huella de los requirements ia-*.txt: si cambian, hay que reinstalar las librerías de IA."""
+    h = hashlib.sha256()
+    for path in sorted((root / "requirements").glob("ia-*.txt")):
+        h.update(path.name.encode("utf-8"))
+        h.update(b"\0")
+        try:
+            h.update(path.read_bytes())
+        except OSError as ex:
+            raise ComponentError(f"No se pudo leer {path} ({ex}). Comprueba la instalación de Diogenes.") from ex
+    return h.hexdigest()
+
+
+def _write_ia_marker(root: Path) -> None:
+    marker = _ia_marker(root)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(_ia_fingerprint(root), encoding="utf-8")
+    except OSError as ex:
+        raise ComponentError(f"No se pudo guardar la marca de las librerías de IA en {marker} ({ex}). "
+                             "Comprueba el espacio libre y vuelve a intentarlo.") from ex
+
+
 def is_ready(comp: str, cfg: dict | None = None, root: Path | None = None) -> bool:
     cfg = load_config() if cfg is None else cfg
     root = _root(root)
@@ -76,7 +105,17 @@ def is_ready(comp: str, cfg: dict | None = None, root: Path | None = None) -> bo
                                   creationflags=NO_WINDOW, stdin=subprocess.DEVNULL)
         except OSError as ex:
             raise ComponentError(f"No se pudo comprobar las librerías de IA ({ex}). Reinstala Diogenes.") from ex
-        return done.returncode == 0
+        if done.returncode != 0:
+            return False
+        marker = _ia_marker(root)
+        try:
+            saved = marker.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            _write_ia_marker(root)  # instalación anterior a la marca, con las mismas librerías: se adopta
+            return True
+        except OSError as ex:
+            raise ComponentError(f"No se pudo leer la marca de las librerías de IA ({ex}). Reinstala Diogenes.") from ex
+        return saved == _ia_fingerprint(root)
     if comp in cfg.get("models", {}):
         spec = cfg["models"][comp]
         base = root / spec["dir"]
@@ -166,6 +205,8 @@ class Http:
         attempt = 0
         known_total = 0
         while True:
+            if ctl is not None and ctl.stop:
+                raise ComponentError("parado")
             try:
                 start = part.stat().st_size if part.exists() else 0
                 headers = {"Range": f"bytes={start}-"} if start else {}
@@ -341,7 +382,7 @@ def install(comp: str, emit, ctl, cfg: dict | None = None, root: Path | None = N
     if comp not in ORDER:
         raise ComponentError(f"Componente desconocido: {comp}")
     if http is None:
-        http = Http(cfg.get("user_agent", "Diogenes/0.2"))
+        http = Http(cfg.get("user_agent", "Diogenes/0.3"))
     emit({"ev": "phase", "phase": ORDER.index(comp) + 1, "label": f"descargando {_label(cfg, comp)}", "total": 0})
     if comp == "ffmpeg":
         _install_ffmpeg(cfg, root, emit, ctl, http)
@@ -355,7 +396,7 @@ def _install_ffmpeg(cfg: dict, root: Path, emit, ctl, http: Http) -> None:
     url, sha = resolve_ffmpeg(cfg, http)
     tmp = root / "data" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
-    zip_path = tmp / "ffmpeg.zip"
+    zip_path = tmp / (f"ffmpeg-{sha}.zip" if sha else "ffmpeg.zip")
     http.download(url, zip_path, _progress(emit), ctl)
     if sha:
         got = _sha256_file(zip_path)
@@ -365,15 +406,26 @@ def _install_ffmpeg(cfg: dict, root: Path, emit, ctl, http: Http) -> None:
                                  f"obtenido {got[:12]}…).{note} Comprueba la conexión a internet y vuelve a intentarlo.")
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
+    wanted = ("ffmpeg.exe", "ffprobe.exe")
     try:
         with zipfile.ZipFile(zip_path) as archive:
+            members = {}
             for member in archive.infolist():
                 name = Path(member.filename).name
-                if name in ("ffmpeg.exe", "ffprobe.exe"):
-                    part = bin_dir / (name + ".part")
-                    with archive.open(member) as src, open(part, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-                    part.replace(bin_dir / name)
+                if name in wanted and name not in members:
+                    members[name] = member
+            missing = [name for name in wanted if name not in members]
+            if missing:
+                note = _remove_or_note(zip_path)
+                raise ComponentError(f"El paquete de ffmpeg no incluye {', '.join(missing)}.{note} "
+                                     "Vuelve a intentarlo con otra conexión.")
+            for name in wanted:
+                part = bin_dir / (name + ".part")
+                with archive.open(members[name]) as src, open(part, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                part.replace(bin_dir / name)
+    except ComponentError:
+        raise
     except zipfile.BadZipFile as ex:
         raise ComponentError(f"El ffmpeg descargado no es un zip válido ({ex}). Borra {zip_path} y vuelve a "
                              "intentarlo.") from ex
@@ -401,8 +453,8 @@ def _stop_process(proc: subprocess.Popen, reader: threading.Thread | None = None
 def _install_ia(cfg: dict, root: Path, emit, ctl, run) -> None:
     spec = cfg["ia"]
     requirements = spec["requirements_gpu"] if has_nvidia() else spec["requirements_cpu"]
-    cmd = [paths.python_exe(console=True), "-m", "pip", "install", "--no-warn-script-location", "--progress-bar",
-           "raw", "-r", str(root / requirements), "-c", str(root / spec["constraints"])]
+    cmd = [paths.python_exe(console=True), "-m", "pip", "install", "--no-cache-dir", "--no-warn-script-location",
+           "--progress-bar", "raw", "-r", str(root / requirements), "-c", str(root / spec["constraints"])]
     if run is subprocess.run:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
@@ -467,6 +519,7 @@ def _install_ia(cfg: dict, root: Path, emit, ctl, run) -> None:
         detail = "\n".join(tail) if tail else f"código {code}"
         raise ComponentError(f"No se pudieron instalar las librerías de IA:\n{detail}\n"
                              "Comprueba la conexión a internet y vuelve a abrir Diogenes.")
+    _write_ia_marker(root)
 
 
 def _lfs_sha(lfs: Any) -> str | None:
@@ -487,6 +540,31 @@ def _partial_bytes(parcial: Path) -> int:
     return total
 
 
+def _await_download(fn, ctl):
+    """Ejecuta la descarga en un hilo para poder cortarla con «Detener» aunque esté bloqueada."""
+    if ctl is None:
+        return fn()
+    result: dict[str, Any] = {}
+
+    def run():
+        try:
+            result["path"] = fn()
+        except Exception as ex:
+            result["error"] = ex
+
+    thread = threading.Thread(target=run, name="descarga-modelo", daemon=True)
+    thread.start()
+    while thread.is_alive():
+        if ctl.stop:
+            raise ComponentError("parado")
+        thread.join(timeout=0.2)
+    if ctl.stop:
+        raise ComponentError("parado")
+    if "error" in result:
+        raise result["error"]
+    return result["path"]
+
+
 def _install_model(comp: str, cfg: dict, root: Path, emit, ctl) -> None:
     spec = cfg["models"][comp]
     final = root / spec["dir"]
@@ -494,6 +572,8 @@ def _install_model(comp: str, cfg: dict, root: Path, emit, ctl) -> None:
     attempts: list[str] = []
     for endpoint in cfg.get("hf_endpoints", []):
         try:
+            if ctl is not None and ctl.stop:
+                raise ComponentError("parado")
             info = HfApi(endpoint=endpoint).model_info(spec["repo"], revision=spec["revision"], files_metadata=True)
             files = [s for s in getattr(info, "siblings", [])
                      if not any(fnmatch.fnmatch(s.rfilename, pat) for pat in spec.get("ignore", []))]
@@ -517,8 +597,11 @@ def _install_model(comp: str, cfg: dict, root: Path, emit, ctl) -> None:
                 watcher = threading.Thread(target=watch, name="progreso-modelo", daemon=True)
                 watcher.start()
                 try:
-                    path = hf_hub_download(spec["repo"], sibling.rfilename, revision=info.sha,
-                                           local_dir=str(parcial), endpoint=endpoint)
+                    path = _await_download(
+                        lambda rfilename=sibling.rfilename, sha=info.sha, ep=endpoint:
+                        hf_hub_download(spec["repo"], rfilename, revision=sha,
+                                        local_dir=str(parcial), endpoint=ep),
+                        ctl)
                 finally:
                     stop_watch.set()
                     watcher.join(timeout=2)
@@ -555,13 +638,13 @@ def _install_model(comp: str, cfg: dict, root: Path, emit, ctl) -> None:
 
 
 def install_missing(emit, ctl, cfg: dict | None = None, root: Path | None = None,
-                    http: Http | None = None, run=subprocess.run) -> None:
+                    http: Http | None = None, run=subprocess.run, feature: str = "all") -> None:
     cfg = load_config() if cfg is None else cfg
     root = _root(root)
     if http is None:
-        http = Http(cfg.get("user_agent", "Diogenes/0.2"))
+        http = Http(cfg.get("user_agent", "Diogenes/0.3"))
     try:
-        todo = missing("all", cfg, root)
+        todo = missing(feature, cfg, root)
         for comp in ORDER:
             if comp not in todo:
                 continue

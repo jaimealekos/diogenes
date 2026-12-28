@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import threading
 import time
 from datetime import date, timedelta
@@ -14,37 +13,120 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxL
                                QProgressDialog, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QToolTip,
                                QVBoxLayout, QWidget)
 
-from ..core.util import fmt_date, fmt_dur, fmt_int, fmt_size
+from ..core import basket_copy
+from ..core.util import fmt_date, fmt_dur, fmt_int, fmt_size, norm
 from . import skin as S
-from .common import FlowLayout, ascii_bar, button, head, html_escape, label
+from .common import FlowLayout, button, head, html_escape, label, view_title
 from .disk_tasks import ACTION_LABEL, LINK_LABEL, PENDING_LABEL, disk_task_views, listed, task_view
-from .job_detail import current_name, job_detail_lines
+from .job_detail import PREV_SEP, current_name, job_detail_rows
 from .results import ListView, ResultsModel
 
+# Datos de cada fila de la lista de cestas: nombre sin recuento y nota.
+ROLE_NAME = Qt.ItemDataRole.UserRole + 1
+ROLE_NOTE = Qt.ItemDataRole.UserRole + 2
+FILTER_W = 240
+LOG_H = 200
+SIDE_LIST_MIN_W = 280  # columna del día en jornadas
+BASKET_LIST_MIN_W = 332  # la lista de cestas, con sus tres botones en una fila
+NOTE_MAX_H = 110  # alto máximo de la nota de una cesta; si es más larga, se desplaza
+
+RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+# Panel «detalle» de trabajos: márgenes del bloque (izq., arriba, der., abajo), aire entre filas y
+# separación entre rótulo y valor y bajo el título, en píxeles.
+DETAIL_MARGINS = (0, 0, 0, 12)
+DETAIL_ROW_PAD = 2
+DETAIL_TITLE_GAP = 8
+DETAIL_SEP_GAP = 12  # a cada lado de la raya entre la sesión anterior y la actual
+DETAIL_COL_GAP = 22
+
+
+def _cap(text: str) -> str:
+    """Primera letra en mayúscula; el resto, como venga."""
+    return text[:1].upper() + text[1:]
+
+
+def _quote_arg(value: str) -> str:
+    """Valor para la línea de órdenes: comillas sin cerrar a mitad del nombre."""
+    if '"' not in value:
+        return f'"{value}"'
+    if "'" not in value:
+        return f"'{value}'"
+    if not any(ch.isspace() for ch in value):
+        return value
+    return '"' + value.replace('"', '\\"') + '"'
+
+
+def _detail_html(rows: list[tuple[str, str, str]]) -> str:
+    """Filas del detalle en HTML: título destacado y debajo una tabla rótulo · valor espaciada.
+
+    Si el trabajo se reanudó, lo de sesiones anteriores va antes del valor actual, apagado y
+    separado por una raya vertical.
+    """
+    sk = S.current()
+    dim = sk.hex("text-secondary")
+    resumed = any(before for _k, _v, before in rows)
+    cols = 4 if resumed else 2
+    pad = f"{DETAIL_ROW_PAD}px"
+    body = []
+    for key, value, before in rows:
+        text = html_escape(value)
+        if not key:
+            body.append(f'<tr><td colspan="{cols}" style="color:{sk.hex("text")}; '
+                        f'padding:0 0 {DETAIL_TITLE_GAP}px 0">{_cap(text)}</td></tr>')
+            continue
+        color = dim if key == "carpeta" else sk.hex("text")
+        cells = [f'<td style="color:{dim}; padding:{pad} {DETAIL_COL_GAP}px {pad} 0">{html_escape(_cap(key))}</td>']
+        if resumed:
+            sep = PREV_SEP if before else ""
+            cells.append(f'<td style="color:{sk.hex("text-secondary")}; padding:{pad} 0">{html_escape(before)}</td>')
+            cells.append(f'<td style="color:{sk.hex("text-tertiary")}; padding:{pad} {DETAIL_SEP_GAP}px">{sep}</td>')
+        cells.append(f'<td style="color:{color}; padding:{pad} 0">{text}</td>')
+        body.append(f'<tr>{"".join(cells)}</tr>')
+    return f'<table cellspacing="0" cellpadding="0">{"".join(body)}</table>'
 
 
 # ============================================================================ JORNADAS
 class Heatmap(QWidget):
     day_clicked = Signal(str)
-    CELL = 11
+    CELL_MIN, CELL_MAX = 9, 15
     GAP = 2
+    LEFT = 56       # rótulos de año
+    TOP = 28        # rótulos de mes
+    YEAR_GAP = 18
+    WEEKS = 54
 
     def __init__(self):
         super().__init__()
         self.days: dict[str, tuple[int, float]] = {}
         self.years: list[int] = []
         self.sel = None
+        self.CELL = self.CELL_MIN
         self.setMouseTracking(True)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        cell = (self.width() - self.LEFT) // self.WEEKS - self.GAP
+        cell = max(self.CELL_MIN, min(self.CELL_MAX, cell))
+        if cell != self.CELL:
+            self.CELL = cell
+            self._fit_height()
+
+    def _year_top(self, i: int) -> int:
+        return self.TOP + i * (7 * (self.CELL + self.GAP) + self.YEAR_GAP)
+
+    def _fit_height(self):
+        self.setMinimumHeight(self._year_top(len(self.years)))
 
     def set_days(self, days):
         self.days = days
         ys = sorted({int(d[:4]) for d in days if d and d[:4].isdigit()})
         self.years = ys
         self.max = max([c for c, _ in days.values()] or [1])
-        h = 30 + len(ys) * (7 * (self.CELL + self.GAP) + 26)
-        self.setMinimumHeight(h)
-        self.setMinimumWidth(60 + 54 * (self.CELL + self.GAP))
+        self._fit_height()
+        self.setMinimumWidth(self.LEFT + self.WEEKS * (self.CELL_MIN + self.GAP))
         self.update()
 
     def _level(self, c):
@@ -63,30 +145,32 @@ class Heatmap(QWidget):
         jan1 = date(d.year, 1, 1)
         week = (d - jan1).days + jan1.weekday()
         col, row = week // 7, d.weekday()
-        top = 30 + y_idx * (7 * (self.CELL + self.GAP) + 26)
-        return QRect(56 + col * (self.CELL + self.GAP), top + row * (self.CELL + self.GAP), self.CELL, self.CELL)
+        top = self._year_top(y_idx)
+        return QRect(self.LEFT + col * (self.CELL + self.GAP), top + row * (self.CELL + self.GAP), self.CELL, self.CELL)
 
     def paintEvent(self, e):
         sk = S.current()
         p = QPainter(self)
-        p.setFont(sk.font(-2))
+        p.setFont(sk.font(1))
         lv = [sk.c("heat0"), sk.c("heat1"), sk.c("heat2"), sk.c("heat3"), sk.c("heat4")]
         if not self.years:
-            p.setPen(sk.c("dim"))
+            p.setPen(sk.c("text-secondary"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Todavía no hay material con fecha.")
             return
         # meses
-        p.setPen(sk.c("dim"))
+        p.setPen(sk.c("text-secondary"))
         for m in range(12):
             r = self._geom(0, date(self.years[0], m + 1, 1))
-            p.drawText(r.left(), 20, MESES[m])
+            p.drawText(r.left(), 16, MESES[m])
         for yi, y in enumerate(self.years):
-            top = 30 + yi * (7 * (self.CELL + self.GAP) + 26)
+            top = self._year_top(yi)
             tot = sum(c for d, (c, _) in self.days.items() if d.startswith(str(y)))
-            p.setPen(sk.c("accent2"))
-            p.drawText(QRect(0, top, 50, 14), Qt.AlignmentFlag.AlignRight, str(y))
-            p.setPen(sk.c("dim"))
-            p.drawText(QRect(0, top + 14, 50, 14), Qt.AlignmentFlag.AlignRight, fmt_int(tot))
+            p.setPen(sk.c("text"))
+            p.setFont(sk.font(1, "medium"))
+            p.drawText(QRect(0, top, 50, 16), Qt.AlignmentFlag.AlignLeft, str(y))
+            p.setFont(sk.font(1))
+            p.setPen(sk.c("text-secondary"))
+            p.drawText(QRect(0, top + 16, 50, 16), Qt.AlignmentFlag.AlignLeft, fmt_int(tot))
             d = date(y, 1, 1)
             while d.year == y:
                 k = d.isoformat()
@@ -94,17 +178,17 @@ class Heatmap(QWidget):
                 r = self._geom(yi, d)
                 p.fillRect(r, lv[self._level(c)])
                 if k == self.sel:
-                    p.setPen(sk.c("fg_strong"))
+                    p.setPen(sk.c("text"))
                     p.drawRect(r.adjusted(-1, -1, 0, 0))
                 d += timedelta(days=1)
         p.end()
 
     def _day_at(self, pos):
         for yi, y in enumerate(self.years):
-            top = 30 + yi * (7 * (self.CELL + self.GAP) + 26)
+            top = self._year_top(yi)
             if top <= pos.y() < top + 7 * (self.CELL + self.GAP):
                 row = int((pos.y() - top) // (self.CELL + self.GAP))
-                col = int((pos.x() - 56) // (self.CELL + self.GAP))
+                col = int((pos.x() - self.LEFT) // (self.CELL + self.GAP))
                 if col < 0 or row > 6:
                     return None
                 jan1 = date(y, 1, 1)
@@ -125,7 +209,7 @@ class Heatmap(QWidget):
             dias = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
             QToolTip.showText(e.globalPosition().toPoint(),
                               f"{dias[dd.weekday()]} {fmt_date(d)}\n" +
-                              (f"{c} ficheros · {fmt_dur(s, True)}" if c else "sin rodaje"), self)
+                              (f"{fmt_int(c)} ficheros · {fmt_dur(s, True)}" if c else "sin rodaje"), self)
         else:
             QToolTip.hideText()
 
@@ -137,6 +221,19 @@ class Heatmap(QWidget):
             self.day_clicked.emit(d)
 
 
+class _SortItem(QTableWidgetItem):
+    """Celda que se ordena por su valor real, no por el texto que muestra."""
+
+    def __init__(self, text, key):
+        super().__init__(text)
+        self._key = key
+
+    def __lt__(self, other):
+        if not isinstance(other, _SortItem):
+            return super().__lt__(other)
+        return self._key < other._key
+
+
 class JornadasPage(QWidget):
     def __init__(self, state, parent=None):
         super().__init__(parent)
@@ -144,14 +241,16 @@ class JornadasPage(QWidget):
         self.lib = state.lib
         self.setObjectName("Pane")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 8)
+        lay.setContentsMargins(0, 20, 0, 16)
+        lay.setSpacing(12)
         top = QHBoxLayout()
-        top.addWidget(head("jornadas de rodaje"), 1)
+        top.addWidget(view_title("Jornadas de rodaje"), 1)
         self.coll = QComboBox()
         self.coll.currentIndexChanged.connect(self.reload)
-        top.addWidget(label("colección:", "Dim"))
+        top.addWidget(label("Colección", "Dim"))
         top.addWidget(self.coll)
         lay.addLayout(top)
+        self.day = None
         sp = QSplitter(Qt.Orientation.Horizontal)
         self.hsplit = sp
         self.user_sized = False
@@ -161,28 +260,38 @@ class JornadasPage(QWidget):
         sc = QScrollArea()
         sc.setWidget(self.heat)
         sc.setWidgetResizable(True)
+        sc.setFrameShape(QScrollArea.Shape.NoFrame)
         left.addWidget(sc)
         jw = QWidget()
         jl = QVBoxLayout(jw)
-        jl.setContentsMargins(0, 6, 0, 0)
+        jl.setContentsMargins(0, 12, 24, 0)
         hl = QHBoxLayout()
-        jl_lab = label("carpetas de jornada (con fecha en el nombre)", "Dim", wrap=True)
+        jl_lab = head("Carpetas de jornada")
+        jl_lab.setToolTip("Carpetas con fecha en el nombre")
         jl_lab.setMinimumWidth(10)
-        hl.addWidget(jl_lab, 1)
+        hl.addWidget(jl_lab)
+        hl.addStretch(1)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("filtrar…")
-        self.filter.setMinimumWidth(60)
+        self.filter.setPlaceholderText("Filtrar…")
+        self.filter.setFixedWidth(FILTER_W)
         self.filter.textChanged.connect(self._filter)
         hl.addWidget(self.filter)
         jl.addLayout(hl)
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["fecha", "jornada", "disco", "ficheros", "material"])
+        self.table.setHorizontalHeaderLabels(["Fecha", "Jornada", "Disco", "Ficheros", "Material"])
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setShowGrid(False)
-        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setFrameShape(QTableWidget.Shape.NoFrame)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for c in (3, 4):
+            self.table.horizontalHeaderItem(c).setTextAlignment(RIGHT)
+        self.table.horizontalHeader().setSortIndicator(0, Qt.SortOrder.DescendingOrder)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().sortIndicatorChanged.connect(lambda *_: self._filter(self.filter.text()))
         self.table.cellDoubleClicked.connect(self._open_row)
         jl.addWidget(self.table)
         left.addWidget(jw)
@@ -192,21 +301,24 @@ class JornadasPage(QWidget):
         sp.addWidget(left)
         right = QWidget()
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(10, 0, 0, 0)
-        self.day_head = head("elige un día")
+        rl.setContentsMargins(24, 0, 0, 0)
+        rl.setSpacing(8)
+        self.day_head = head("Elige un día")
         rl.addWidget(self.day_head)
         self.day_list = QListWidget()
+        self.day_list.setObjectName("DayList")
+        self.day_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.day_list.itemDoubleClicked.connect(self._open_day_item)
         rl.addWidget(self.day_list, 1)
-        self.day_btn = button("ver en biblioteca", "search", cb=self._day_search)
+        self.day_btn = button("Ver en biblioteca", "search", cb=self._day_search)
         self.day_btn.setToolTip("Ver todo lo grabado ese día en la biblioteca")
-        right.setMinimumWidth(140)
+        right.setMinimumWidth(SIDE_LIST_MIN_W)
         self.day_btn.setEnabled(False)
         rl.addWidget(self.day_btn)
         sp.addWidget(right)
-        sp.setSizes([900, 320])
+        sp.setSizes([760, 300])
+        sp.setStretchFactor(0, 1)
         lay.addWidget(sp, 1)
-        self.day = None
         state.catalog_changed.connect(self._reload_colls)
         self._reload_colls()
 
@@ -214,7 +326,7 @@ class JornadasPage(QWidget):
         cur = self.coll.currentData()
         self.coll.blockSignals(True)
         self.coll.clear()
-        self.coll.addItem("todas", None)
+        self.coll.addItem("Todas", None)
         for c in self.lib.collections():
             self.coll.addItem(c["name"], c["id"])
         i = self.coll.findData(cur)
@@ -230,25 +342,36 @@ class JornadasPage(QWidget):
             hh = min(self.heat.minimumHeight() + 24, int(tot * 0.65))
             self.left.setSizes([hh, max(200, tot - hh)])
         rows = self.lib.jornadas(collection_id=cid)
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         sk = S.current()
         for i, r in enumerate(rows):
             vals = [fmt_date(r["date_hint"]), r["name"], r["disk_name"], fmt_int(r["file_count"]),
                     fmt_dur(r["media_seconds"], True) if r["media_seconds"] else ""]
-            for c, v in enumerate(vals):
-                it = QTableWidgetItem(v)
+            keys = [r["date_hint"] or "", norm(r["name"] or ""), norm(r["disk_name"] or ""),
+                    int(r["file_count"] or 0), float(r["media_seconds"] or 0)]
+            for c, (v, k) in enumerate(zip(vals, keys)):
+                it = _SortItem(v, k)
                 if c == 0:
                     it.setData(Qt.ItemDataRole.UserRole, r["id"])
-                    it.setForeground(QBrush(sk.c("accent2")))
+                    it.setForeground(QBrush(sk.c("text")))
+                if c in (3, 4):
+                    it.setTextAlignment(RIGHT)
                 if c in (2, 4):
-                    it.setForeground(QBrush(sk.c("dim")))
+                    it.setForeground(QBrush(sk.c("text-secondary")))
                 self.table.setItem(i, c, it)
+        self.table.setSortingEnabled(True)
         self.table.resizeColumnToContents(0)
-        self.table.setColumnWidth(2, 140)
+        self.table.setColumnWidth(2, 136)
+        self.table.setColumnWidth(3, 84)
+        self.table.setColumnWidth(4, 116)
         self._filter(self.filter.text())
+        if self.day is None and self.heat.days:
+            self.show_day(max(self.heat.days))
+        elif self.day is not None:
+            self.show_day(self.day)
 
     def _filter(self, t):
-        from ..core.util import norm
         n = norm(t)
         for i in range(self.table.rowCount()):
             txt = norm(self.table.item(i, 1).text() + " " + self.table.item(i, 2).text())
@@ -259,20 +382,27 @@ class JornadasPage(QWidget):
         self.state.open_folder_requested.emit(fid)
 
     def show_day(self, d):
-        sk = S.current()
         self.day = d
+        self.heat.sel = d
+        self.heat.update()
         self.day_btn.setEnabled(True)
-        self.day_head.setText(f'<span style="color:{sk.hex("dd")}">┌─ </span><span style="color:{sk.hex("accent2")}">'
-                              f'{fmt_date(d)}</span>')
+        self.day_head.setText(fmt_date(d))
         self.day_list.clear()
+        cid = self.coll.currentData()
+        allowed = None
+        if cid is not None:
+            allowed = {d["id"] for d in self.lib.disks(collection_id=cid)}
         for r in self.lib.day_detail(d):
-            it = QListWidgetItem(f"{r['name'] or '/'}\n   {r['disk_name']} · {r['c']} ficheros · "
-                                 f"{fmt_dur(r['s'], True) if r['s'] else ''} · {r['cams'] or ''}")
+            if allowed is not None and r["disk_id"] not in allowed:
+                continue
+            where = f"{r['disk_name']} · {fmt_int(r['c'])} fichero{'s' if r['c'] != 1 else ''}"
+            what = " · ".join(x for x in (fmt_dur(r["s"], True) if r["s"] else "", r["cams"] or "") if x)
+            it = QListWidgetItem("\n".join(x for x in (r["name"] or "/", where, what) if x))
             it.setData(Qt.ItemDataRole.UserRole, r["folder_id"])
             it.setToolTip(r["path"])
             self.day_list.addItem(it)
         if not self.day_list.count():
-            self.day_list.addItem("(sin material ese día)")
+            self.day_list.addItem("Sin material ese día")
 
     def _open_day_item(self, it):
         fid = it.data(Qt.ItemDataRole.UserRole)
@@ -293,32 +423,45 @@ class BasketsPage(QWidget):
         self.export_cb = export_cb
         self.setObjectName("Pane")
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 8)
+        lay.setContentsMargins(0, 20, 0, 16)
+        lay.setSpacing(12)
         left = QVBoxLayout()
-        left.addWidget(head("cestas de proyecto"))
+        left.addWidget(view_title("Cestas"))
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self._pick)
         left.addWidget(self.list, 1)
         blw = QWidget()
         bl = FlowLayout(blw)
-        bl.addWidget(button("+ nueva", cb=self._new))
-        bl.addWidget(button("renombrar", cb=self._rename))
-        bl.addWidget(button("borrar", obj="Danger", cb=self._delete))
+        bl.addWidget(button("Nueva", "plus", cb=self._new))
+        self.rename_btn = button("Renombrar", cb=self._rename)
+        self.delete_btn = button("Borrar", obj="Danger", cb=self._delete)
+        bl.addWidget(self.rename_btn)
+        bl.addWidget(self.delete_btn)
         left.addWidget(blw)
+        left.setContentsMargins(0, 0, 24, 0)
+        left.setSpacing(12)
         lw = QWidget()
         lw.setLayout(left)
-        lw.setMinimumWidth(160)
+        lw.setMinimumWidth(BASKET_LIST_MIN_W)
         self.split = QSplitter(Qt.Orientation.Horizontal)
         self.split.addWidget(lw)
         lay.addWidget(self.split)
         right = QVBoxLayout()
-        self.title = head("—")
+        right.setContentsMargins(24, 0, 0, 0)
+        right.setSpacing(12)
+        self.title = head("")
         right.addWidget(self.title)
         self.disks = QLabel()
         self.disks.setTextFormat(Qt.TextFormat.RichText)
         self.disks.setWordWrap(True)
         self.disks.setMinimumWidth(10)
         right.addWidget(self.disks)
+        self.note = QPlainTextEdit()
+        self.note.setReadOnly(True)
+        self.note.setMaximumHeight(NOTE_MAX_H)
+        self.note.hide()
+        right.addWidget(self.note)
+        self._seen: list[tuple] = []
         self.model = ResultsModel(self.lib, self)
         self.view = ListView()
         self.view.setModel(self.model)
@@ -326,33 +469,48 @@ class BasketsPage(QWidget):
         right.addWidget(self.view, 1)
         abw = QWidget()
         ab = FlowLayout(abw)
-        ab.addWidget(button("copiar a carpeta…", "copy", cb=self._copy,
+        ab.addWidget(button("Copiar a carpeta…", "copy", cb=self._copy,
                             tip="Copia los clips (y sus auxiliares) de los discos conectados a una carpeta de trabajo"))
-        ab.addWidget(button("exportar CSV", "export", cb=lambda: self._export("csv")))
+        ab.addWidget(button("Exportar CSV", "export", cb=lambda: self._export("csv")))
         ab.addWidget(button("Excel", "export", cb=lambda: self._export("xlsx")))
         ab.addWidget(button("PDF", "print", cb=lambda: self._export("pdf")))
-        ab.addWidget(button("ver en biblioteca", "search", cb=self._to_library))
-        ab.addWidget(button("quitar seleccionados", obj="Danger", cb=self._remove))
+        ab.addWidget(button("Ver en biblioteca", "search", cb=self._to_library))
+        ab.addWidget(button("Quitar seleccionados", obj="Danger", cb=self._remove))
         right.addWidget(abw)
+        self.actions = abw
+        self.empty_gap = QWidget()   # ocupa el sitio de la tabla cuando no hay cestas
+        right.addWidget(self.empty_gap, 1)
         rw = QWidget()
         rw.setLayout(right)
         rw.setMinimumWidth(200)
         self.split.addWidget(rw)
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([280, 700])
+        self.split.setSizes([BASKET_LIST_MIN_W, 700])
         state.connected_changed.connect(self._render_disks)
         self.bid = None
+        self._copy_thread = None
+        self._copy_cancel = None
         self.reload()
 
     def reload(self):
         cur = self.bid
+        baskets = self.lib.baskets()
+        self._seen = self._signature(baskets)
         self.list.blockSignals(True)
         self.list.clear()
-        for b in self.lib.baskets():
-            it = QListWidgetItem(f"{b['name']}   ({b['n']})")
+        for b in baskets:
+            it = QListWidgetItem(f"{b['name']}   ({b['n']})" + (" · modelo" if b["origin"] else ""))
             it.setData(Qt.ItemDataRole.UserRole, b["id"])
+            it.setData(ROLE_NAME, b["name"])
+            it.setData(ROLE_NOTE, b["notes"] or "")
             self.list.addItem(it)
         self.list.blockSignals(False)
+        some = bool(baskets)
+        for w in (self.view, self.actions):
+            w.setVisible(some)
+        self.empty_gap.setVisible(not some)
+        self.rename_btn.setEnabled(some)
+        self.delete_btn.setEnabled(some)
         row = 0
         for i in range(self.list.count()):
             if self.list.item(i).data(Qt.ItemDataRole.UserRole) == cur:
@@ -362,23 +520,32 @@ class BasketsPage(QWidget):
             self._pick(row)
         else:
             self.bid = None
+            self.note.hide()
             self.model.set_files([])
             sk = S.current()
-            self.title.setText(f'<span style="color:{sk.hex("dd")}">┌─ </span><span style="color:{sk.hex("accent2")}">'
-                               f'sin cestas</span>')
-            self.disks.setText(f'<span style="color:{sk.hex("dim")}">Crea una cesta para reunir clips de varios discos '
-                               f'(p. ej. para un documental). Desde la biblioteca: clic derecho → añadir a cesta.</span>')
+            self.title.setText("Ninguna cesta")
+            self.disks.setText(f'<span style="color:{sk.hex("text-secondary")}">Crea una cesta para reunir clips de varios discos '
+                               f'(p. ej. para un documental). Desde la biblioteca: clic derecho, «Añadir a cesta».</span>')
+
+    @staticmethod
+    def _signature(baskets) -> list[tuple]:
+        return [(b["id"], b["name"], b["origin"], b["n"]) for b in baskets]
+
+    def reload_if_changed(self):
+        """Al volver a la ventana: un modelo puede haber creado cestas mientras tanto."""
+        if self._signature(self.lib.baskets()) != self._seen:
+            self.reload()
 
     def _pick(self, row):
         it = self.list.item(row)
         if not it:
             return
-        sk = S.current()
         self.bid = it.data(Qt.ItemDataRole.UserRole)
-        name = it.text().rsplit("   (", 1)[0]
+        name = it.data(ROLE_NAME)
+        self.note.setPlainText(it.data(ROLE_NOTE))
+        self.note.setVisible(bool(it.data(ROLE_NOTE)))
         self.name = name
-        self.title.setText(f'<span style="color:{sk.hex("dd")}">┌─ </span><span style="color:{sk.hex("accent2")}">'
-                           f'{html_escape(name)}</span>')
+        self.title.setText(name)
         self.model.connected = set(self.state.connected)
         self.model.set_files(self.lib.basket_files(self.bid))
         self._render_disks()
@@ -394,11 +561,11 @@ class BasketsPage(QWidget):
             on = d["id"] in self.state.connected
             if not on:
                 need += 1
-            parts.append(f'<span style="color:{sk.hex("accent") if on else sk.hex("fg")}">{"●" if on else "○"} '
-                         f'{html_escape(d["name"])}</span> <span style="color:{sk.hex("dim")}">'
+            parts.append(f'<span style="color:{sk.hex("accent-text") if on else sk.hex("text")}">'
+                         f'{html_escape(d["name"])}</span> <span style="color:{sk.hex("text-secondary")}">'
                          f'({d["n"]} · {fmt_size(d["s"])})</span>')
-        head_txt = (f'<span style="color:{sk.hex("accent2")}">Necesitas conectar {need} disco(s):</span> ' if need
-                    else f'<span style="color:{sk.hex("accent")}">Todos los discos necesarios están conectados.</span> ')
+        head_txt = (f'<span style="color:{sk.hex("warning-text")}">Conecta {need} disco{"s" if need != 1 else ""}:</span> ' if need
+                    else f'<span style="color:{sk.hex("accent-text")}">Todos los discos necesarios están conectados.</span> ')
         self.disks.setText(head_txt + " &nbsp; ".join(parts) if parts else "")
         self.view.viewport().update()
 
@@ -447,89 +614,144 @@ class BasketsPage(QWidget):
 
     def _to_library(self):
         if self.bid:
-            self.state.search_requested.emit(f'--cesta "{self.name}" --orden +fecha')
+            self.state.search_requested.emit(f"--cesta {_quote_arg(self.name)} --orden +fecha")
+
+    def copying(self) -> bool:
+        t = getattr(self, "_copy_thread", None)
+        return bool(t is not None and t.is_alive())
+
+    def cancel_copy(self, wait_s: float = 5.0) -> bool:
+        ev = getattr(self, "_copy_cancel", None)
+        if ev is not None:
+            ev.set()
+        t = getattr(self, "_copy_thread", None)
+        if t is not None and t.is_alive():
+            t.join(wait_s)
+        return not self.copying()
 
     def _copy(self):
+        if self.copying():
+            return
         ids = self._selected() or self.model.file_ids()
         if not ids:
             return
         rows = self.lib.rows(ids)
-        todo, missing = [], set()
+        items, missing, seen = [], set(), set()
         for i in ids:
             r = rows.get(i)
             if not r:
                 continue
-            l = self.state.source_root(r["disk_id"])
-            if not l:
+            root = self.state.source_root(r["disk_id"])
+            if not root:
                 missing.add(r["disk_name"])
                 continue
-            todo.append((l + r["path"], r))
+            src = root + r["path"]
+            key = os.path.normcase(src)
+            if key not in seen:
+                seen.add(key)
+                items.append(basket_copy.Item(src, r["disk_name"], r["path"], root))
+            folder = r["path"].rsplit("\\", 1)[0] if "\\" in r["path"] else ""
             for s in self.lib.sidecars(i):
-                todo.append((l + s["path"], None))
-        if not todo:
+                side_src = root + s["path"]
+                side_key = os.path.normcase(side_src)
+                if side_key in seen:
+                    continue
+                seen.add(side_key)
+                name = s["name"] or s["path"].rsplit("\\", 1)[-1]
+                rel = f"{folder}\\{name}" if folder else name
+                items.append(basket_copy.Item(side_src, r["disk_name"], rel, root))
+        if not items:
             QMessageBox.information(self, "Copiar", "Conecta los discos de la cesta para poder copiar los clips.")
             return
         dest = QFileDialog.getExistingDirectory(self, "Carpeta de destino")
         if not dest:
             return
-        total = sum(os.path.getsize(p) for p, _ in todo if os.path.exists(p))
-        free = shutil.disk_usage(dest).free
-        if total > free:
-            QMessageBox.warning(self, "Sin espacio", f"Hacen falta {fmt_size(total)} y hay {fmt_size(free)} libres.")
+        try:
+            work_plan = basket_copy.plan(items, dest)
+        except (ValueError, OSError) as ex:
+            QMessageBox.warning(self, "Copiar", str(ex))
+            return
+        if not work_plan.tasks:
+            QMessageBox.information(self, "Copiar", "No hay ficheros que copiar.")
             return
         dlg = QProgressDialog("Copiando…", "cancelar", 0, 1000, self)
         dlg.setWindowTitle("Copiar cesta")
+        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
         dlg.setMinimumDuration(0)
-        prog = {"done": 0, "cur": "", "cancel": False, "end": False, "err": []}
+        cancel_event = threading.Event()
+        if hasattr(dlg, "canceled"):
+            dlg.canceled.connect(cancel_event.set)
+        prog = {"done": 0, "total": max(1, work_plan.total_bytes), "cur": "",
+                "end": False, "report": None, "error": ""}
+        self._copy_cancel = cancel_event
+
+        def progress(done, total, current):
+            prog["done"] = done
+            prog["total"] = max(1, total)
+            prog["cur"] = current
 
         def work():
-            buf = 8 * 1024 * 1024
-            for src, r in todo:
-                if prog["cancel"]:
-                    break
-                try:
-                    sub = (r["disk_name"] if r else "") or ""
-                    out_dir = os.path.join(dest, sub) if sub else dest
-                    if r is None:
-                        out_dir = os.path.join(dest, os.path.basename(os.path.dirname(src)))
-                    os.makedirs(out_dir, exist_ok=True)
-                    dst = os.path.join(out_dir, os.path.basename(src))
-                    prog["cur"] = os.path.basename(src)
-                    with open(src, "rb") as fi, open(dst, "wb") as fo:
-                        while True:
-                            if prog["cancel"]:
-                                break
-                            b = fi.read(buf)
-                            if not b:
-                                break
-                            fo.write(b)
-                            prog["done"] += len(b)
-                    shutil.copystat(src, dst)
-                except Exception as ex:
-                    prog["err"].append(f"{src}: {ex}")
-            prog["end"] = True
+            try:
+                prog["report"] = basket_copy.run(work_plan, progress, cancel_event.is_set)
+            except Exception as ex:
+                prog["error"] = str(ex)
+            finally:
+                prog["end"] = True
 
         t = threading.Thread(target=work, daemon=True)
+        self._copy_thread = t
         t.start()
         timer = QTimer(self)
 
         def tick():
-            dlg.setValue(int(prog["done"] / max(1, total) * 1000))
-            dlg.setLabelText(f"{prog['cur']}\n{fmt_size(prog['done'])} / {fmt_size(total)}")
+            dlg.setValue(int(prog["done"] / max(1, prog["total"]) * 1000))
+            dlg.setLabelText(f"{prog['cur']}\n{fmt_size(prog['done'])} / {fmt_size(prog['total'])}")
             if dlg.wasCanceled():
-                prog["cancel"] = True
+                cancel_event.set()
             if prog["end"]:
                 timer.stop()
                 dlg.close()
-                msg = f"Copiados {fmt_size(prog['done'])} en {dest}."
-                if missing:
-                    msg += f"\nNo conectados (no copiados): {', '.join(sorted(missing))}"
-                if prog["err"]:
-                    msg += "\nErrores:\n" + "\n".join(prog["err"][:8])
-                QMessageBox.information(self, "Copia terminada", msg)
+                self._copy_thread = None
+                self._copy_cancel = None
+                if prog["error"]:
+                    QMessageBox.warning(self, "Copia fallida", f"No se pudo copiar: {prog['error']}")
+                    return
+                self._show_copy_report(prog["report"] or basket_copy.Report(), dest, missing)
 
         timer.timeout.connect(tick)
         timer.start(200)
+        dlg.show()
+
+    def _show_copy_report(self, report, dest, missing):
+        lines = []
+        if report.cancelled:
+            lines.append("Copia cancelada antes de terminar.")
+        parts = []
+        if report.copied:
+            parts.append(f"{fmt_int(report.copied)} copiado{'s' if report.copied != 1 else ''}")
+        if report.renamed:
+            parts.append(f"{fmt_int(report.renamed)} renombrado{'s' if report.renamed != 1 else ''} con « (2)» "
+                         f"porque ya existía otro distinto")
+        if report.skipped:
+            parts.append(f"{fmt_int(report.skipped)} omitido{'s' if report.skipped != 1 else ''} "
+                         f"(ya estaba, mismo tamaño y fecha)")
+        if parts:
+            lines.append(" · ".join(parts) + f" en {dest}.")
+        elif not report.failed:
+            lines.append(f"No se copió ningún fichero en {dest}.")
+        if missing:
+            lines.append(f"No conectados (no copiados): {', '.join(sorted(missing))}")
+        if report.failed:
+            lines.append(f"Fallaron {fmt_int(len(report.failed))} "
+                         f"fichero{'s' if len(report.failed) != 1 else ''}:")
+            lines.extend(f"{src}: {err}" for src, err in report.failed[:8])
+            if len(report.failed) > 8:
+                lines.append(f"… y {len(report.failed) - 8} más.")
+        if report.failed:
+            QMessageBox.warning(self, "Copia cancelada" if report.cancelled else "Copia con fallos", "\n".join(lines))
+        else:
+            QMessageBox.information(self, "Copia cancelada" if report.cancelled else "Copia terminada",
+                                    "\n".join(lines))
 
 
 # ============================================================================ ETIQUETAS
@@ -540,8 +762,9 @@ class TagsPage(QWidget):
         self.lib = state.lib
         self.setObjectName("Pane")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 8)
-        lay.addWidget(head("etiquetas"))
+        lay.setContentsMargins(0, 20, 0, 16)
+        lay.setSpacing(12)
+        lay.addWidget(view_title("Etiquetas"))
         tip = label("Doble clic para buscar. Renombrar con el nombre de otra etiqueta las fusiona.", "Dim", wrap=True)
         tip.setMinimumWidth(10)
         lay.addWidget(tip)
@@ -550,9 +773,9 @@ class TagsPage(QWidget):
         lay.addWidget(self.list, 1)
         blw = QWidget()
         bl = FlowLayout(blw)
-        bl.addWidget(button("buscar", "search", cb=lambda: self._search(self.list.currentItem())))
-        bl.addWidget(button("renombrar / fusionar", "edit", cb=self._rename))
-        bl.addWidget(button("borrar", "trash", obj="Danger", cb=self._delete))
+        bl.addWidget(button("Buscar", "search", cb=lambda: self._search(self.list.currentItem())))
+        bl.addWidget(button("Renombrar / fusionar", "edit", cb=self._rename))
+        bl.addWidget(button("Borrar", "trash", obj="Danger", cb=self._delete))
         lay.addWidget(blw)
         state.files_changed.connect(lambda *_: self.reload())
         self.reload()
@@ -564,7 +787,7 @@ class TagsPage(QWidget):
             it.setData(Qt.ItemDataRole.UserRole, (t["id"], t["name"]))
             self.list.addItem(it)
         if not self.list.count():
-            self.list.addItem("(todavía no hay etiquetas — añádelas desde el panel de información)")
+            self.list.addItem("Todavía no hay etiquetas. Añádelas desde la ficha de un clip.")
 
     def _cur(self):
         it = self.list.currentItem()
@@ -572,15 +795,22 @@ class TagsPage(QWidget):
 
     def _search(self, it):
         if it and it.data(Qt.ItemDataRole.UserRole):
-            self.state.search_requested.emit("#" + it.data(Qt.ItemDataRole.UserRole)[1])
+            name = (it.data(Qt.ItemDataRole.UserRole)[1] or "").strip().lstrip("#").strip()
+            if name:
+                self.state.search_requested.emit("#" + name)
 
     def _rename(self):
         c = self._cur()
         if not c:
             return
         name, ok = QInputDialog.getText(self, "Renombrar etiqueta", "Nuevo nombre:", text=c[1])
-        if ok and name.strip():
-            self.lib.rename_tag(c[0], name)
+        clean = name.strip().lstrip("#").strip()
+        if ok and not clean:
+            QMessageBox.information(self, "Renombrar etiqueta",
+                                    "El nombre de la etiqueta no puede quedar vacío ni ser solo «#».")
+            return
+        if ok and clean:
+            self.lib.rename_tag(c[0], clean)
             self.reload()
             self.state.catalog_changed.emit()
 
@@ -600,18 +830,21 @@ class JobsPage(QWidget):
         self.jobs = jobs
         self.setObjectName("Pane")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 8)
-        lay.addWidget(head("trabajos en segundo plano"))
+        lay.setContentsMargins(0, 20, 0, 16)
+        lay.setSpacing(12)
+        lay.addWidget(view_title("Trabajos"))
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["trabajo", "estado", "progreso", "detalle", ""])
+        self.table.setHorizontalHeaderLabels(["Trabajo", "Estado", "Progreso", "Detalle", ""])
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table.setColumnWidth(0, 260)
-        self.table.setColumnWidth(1, 90)
+        self.table.setColumnWidth(1, 110)
         self.table.setColumnWidth(2, 260)
         self.table.itemSelectionChanged.connect(self._show_log)
         self.table.itemSelectionChanged.connect(self._update_buttons)
@@ -619,31 +852,44 @@ class JobsPage(QWidget):
         lay.addWidget(self.table, 1)
         blw = QWidget()
         bl = FlowLayout(blw)
-        self.b_pause = button("pausar", "pause", cb=lambda: self._do("pause"))
-        self.b_resume = button("reanudar", "play", cb=lambda: self._do("resume"))
-        self.b_stop = button("parar", "stop", obj="Danger", cb=lambda: self._do("stop"))
-        self.b_clear = button("limpiar terminados", cb=self.jobs.clear_finished)
+        self.b_pause = button("Pausar", "pause", cb=lambda: self._do("pause"))
+        self.b_resume = button("Reanudar", "play", cb=lambda: self._do("resume"))
+        self.b_stop = button("Parar", "stop", obj="Danger", cb=lambda: self._do("stop"))
+        self.b_clear = button("Limpiar terminados", cb=self.jobs.clear_finished)
         for b in (self.b_pause, self.b_resume, self.b_stop, self.b_clear):
             bl.addWidget(b)
         lay.addWidget(blw)
-        lay.addWidget(label("── detalle ──", "Dim"))
+        # abajo, en dos columnas: qué pasa y qué queda; al lado, el registro
+        low = QHBoxLayout()
+        low.setSpacing(32)
+        info, log = QVBoxLayout(), QVBoxLayout()
+        for box in (info, log):
+            box.setSpacing(8)
+            low.addLayout(box, 1)
+        lay.addSpacing(12)
+        lay.addLayout(low)
+        info.addWidget(head("Detalle"))
         self.detail = QLabel()
-        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setTextFormat(Qt.TextFormat.RichText)
+        self.detail.setContentsMargins(*DETAIL_MARGINS)
         self.detail.setWordWrap(True)
         self.detail.setMinimumWidth(10)
-        lay.addWidget(self.detail)
-        lay.addWidget(label("── pendiente por disco ──", "Dim"))
+        info.addWidget(self.detail)
+        info.addWidget(head("Pendiente por disco"))
         self.pend = QLabel()
         self.pend.setTextFormat(Qt.TextFormat.RichText)
         self.pend.setWordWrap(True)
         self.pend.setMinimumWidth(10)
         self.pend.linkActivated.connect(self._pend_link)
-        lay.addWidget(self.pend)
-        lay.addWidget(label("── registro ──", "Dim"))
+        info.addWidget(self.pend)
+        info.addStretch(1)
+        log.addWidget(head("Registro"))
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(150)
-        lay.addWidget(self.log)
+        self.log.setPlaceholderText("Elige un trabajo para ver sus mensajes.")
+        self.log.setFixedHeight(LOG_H)
+        log.addWidget(self.log)
+        log.addStretch(1)
         self.jobs.changed.connect(lambda j: self._dirty())
         self.state.connected_changed.connect(self._render_pending)
         self._pending_render = False
@@ -666,24 +912,25 @@ class JobsPage(QWidget):
         jobs = list(reversed(self.jobs.jobs))
         self.table.setRowCount(len(jobs))
         for i, j in enumerate(jobs):
-            vals = [j.title, j.state,
-                    (f"[{ascii_bar(j.frac, 18)}] {int(j.frac * 100)}%" if j.total else
+            vals = [_cap(j.title), _cap(j.state),
+                    (f"{int(j.frac * 100)} %" if j.total else
                      (f"{fmt_int(j.files_seen)} ficheros" if j.files_seen else "")),
                     self._detail_text(j), ""]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setData(Qt.ItemDataRole.UserRole, j.id)
                 if c == 1:
-                    it.setForeground(QBrush(sk.c({"activo": "accent", "error": "danger", "pausado": "accent2"}.get(
-                        j.state, "dim"))))
+                    it.setForeground(QBrush(sk.c({"activo": "accent-text", "error": "error-text", "pausado": "warning-text"}.get(
+                        j.state, "text-secondary"))))
                 if c == 2:
-                    it.setForeground(QBrush(sk.c("accent")))
+                    it.setForeground(QBrush(sk.c("accent-text")))
                 self.table.setItem(i, c, it)
             if sel is not None and j.id == sel.id:
                 self.table.selectRow(i)
         self._update_buttons()
         self._render_detail()
         self._render_pending()
+        self._show_log()
 
     @staticmethod
     def _detail_text(j) -> str:
@@ -701,12 +948,12 @@ class JobsPage(QWidget):
         if j is None:
             act = self.jobs.active()
             j = act[0] if act else None
-        lines = job_detail_lines(j, time.time()) if j else []
+        rows = job_detail_rows(j, time.time()) if j else []
         if j is None:
-            lines = ["(ningún trabajo en marcha)"]
-        elif not lines:
-            lines = [f"{j.title} · {j.state}"]
-        self.detail.setText("\n".join(lines))
+            rows = [("", "Ningún trabajo en marcha", "")]
+        elif not rows:
+            rows = [("", f"{j.title} · {j.state}", "")]
+        self.detail.setText(_detail_html(rows))
 
     def _update_buttons(self):
         """Cada botón, solo si tiene sentido para el trabajo seleccionado."""
@@ -738,7 +985,13 @@ class JobsPage(QWidget):
     def _show_log(self):
         j = self._sel_job()
         if j:
-            self.log.setPlainText("\n".join(j.log[-200:]) or "(sin mensajes)")
+            text = "\n".join(j.log[-200:]) or "Sin mensajes"
+            if text == self.log.toPlainText():
+                return                      # no perder la selección ni la posición de quien lee
+            bar = self.log.verticalScrollBar()
+            pos = bar.value()
+            self.log.setPlainText(text)
+            bar.setValue(pos)
 
     def _render_pending(self):
         sk = S.current()
@@ -751,26 +1004,26 @@ class JobsPage(QWidget):
             rows = [self._pending_row(sk, d["id"], v) for v in views.values()
                     if listed(v, bool(d["opt_whisper"]), bool(d["opt_visual"]))]
             if rows:
-                head_ = (f'<span style="color:{sk.hex("accent")}">● {html_escape(d["name"])}</span>' if on else
-                         f'<span style="color:{sk.hex("fg")}">○ {html_escape(d["name"])}</span>'
-                         f'<span style="color:{sk.hex("dim")}"> · desconectado</span>')
-                blocks.append(f'<tr><td colspan="2" style="padding-top:6px">{head_}</td></tr>' + "".join(rows))
+                head_ = (f'<span style="color:{sk.hex("accent-text")}">{html_escape(d["name"])}</span>' if on else
+                         f'<span style="color:{sk.hex("text")}">{html_escape(d["name"])}</span>'
+                         f'<span style="color:{sk.hex("text-secondary")}"> · desconectado</span>')
+                blocks.append(f'<tr><td colspan="2" style="padding-top:8px">{head_}</td></tr>' + "".join(rows))
         self.pend.setText(f'<table cellspacing="0" cellpadding="1">{"".join(blocks)}</table>' if blocks else
-                          f'<span style="color:{sk.hex("dim")}">No hay tareas pendientes.</span>')
+                          f'<span style="color:{sk.hex("text-secondary")}">No hay tareas pendientes.</span>')
 
     @staticmethod
     def _pending_row(sk, disk_id, v) -> str:
         """Fila de una tarea: qué queda (o qué se está haciendo) | estado y enlace."""
         what = v.status if v.kind == "scan" else f'{fmt_int(v.pending)} {PENDING_LABEL[v.kind]}'
         status = "" if v.kind == "scan" or v.state in ("ready", "needs_disk") else v.status
-        color = {"running": "accent", "error": "danger"}.get(v.state, "dim")
+        color = {"running": "accent-text", "error": "error-text"}.get(v.state, "text-secondary")
         right = f'<span style="color:{sk.hex(color)}">{html_escape(status)}</span>' if status else ""
         href = {"start": f"start:{v.kind}:{disk_id}", "retry": f"retry:{v.kind}:{disk_id}",
                 "resume": f"resume:{v.job.id}" if v.job else ""}.get(v.action or "")
         if href:
-            right += (f' <a href="{href}" style="color:{sk.hex("accent")}">'
-                      f'[{LINK_LABEL[v.kind] if v.action == "start" else ACTION_LABEL[v.action]}]</a>')
-        return (f'<tr><td style="padding-left:18px; padding-right:24px">{what}</td>'
+            right += (f' <a href="{href}" style="color:{sk.hex("accent-text")}">'
+                      f'{LINK_LABEL[v.kind] if v.action == "start" else ACTION_LABEL[v.action]}</a>')
+        return (f'<tr><td style="padding-left:0; padding-right:24px">{what}</td>'
                 f'<td>{right}</td></tr>')
 
     def _pend_link(self, href):

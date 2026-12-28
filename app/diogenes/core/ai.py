@@ -45,7 +45,7 @@ def load_audio(path: str):
     r = subprocess.run([str(paths.FFMPEG), "-hide_banner", "-loglevel", "error", "-nostdin", "-i", path,
                         "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
                        capture_output=True, timeout=3600, creationflags=0x08000000, stdin=subprocess.DEVNULL)
-    if r.returncode != 0 and not r.stdout:
+    if r.returncode != 0:
         raise RuntimeError(r.stderr.decode("utf-8", "replace")[-300:] or "ffmpeg no pudo leer el audio")
     return np.frombuffer(r.stdout, dtype=np.float32).copy()
 
@@ -64,13 +64,42 @@ def load_whisper(use_gpu: bool, emit):
     return WhisperModel(model_dir, device="cpu", compute_type="int8", cpu_threads=max(2, (os.cpu_count() or 4) - 2))
 
 
+# Un clip raro se marca como fallido y se sigue; tantos seguidos es que falla Whisper, no el clip.
+WHISPER_FAILED_RUN = 3
+
+
+def _is_gpu_failure(ex: BaseException) -> bool:
+    """La GPU se queda sin memoria o le falta una librería de NVIDIA: en CPU puede funcionar."""
+    msg = str(ex).lower()
+    return any(word in msg for word in ("out of memory", "cuda", "cublas", "cudnn"))
+
+
+def _transcribe(model, audio, lang: str | None, ctl, on_segment):
+    segments, info = model.transcribe(
+        audio, language=lang, beam_size=1, vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 700}, condition_on_previous_text=False,
+        no_speech_threshold=0.6)
+    out = []
+    for s in segments:
+        if ctl.stop:
+            break
+        txt = (s.text or "").strip()
+        if not txt or HALLUCINATIONS.search(txt):
+            continue
+        if s.no_speech_prob > 0.7 and s.avg_logprob < -0.9:
+            continue
+        out.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": txt})
+        on_segment(s)
+    return out, info
+
+
 def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None = None) -> None:
     st = Settings()
     con = db.catalog()
     root = root if root.endswith("\\") else root + "\\"
     if only_ids:
-        rows = con.execute(f"SELECT id, path, duration FROM files WHERE id IN ({','.join('?' * len(only_ids))})",
-                           only_ids).fetchall()
+        rows = con.execute(f"SELECT id, path, duration FROM files WHERE disk_id=? "
+                           f"AND id IN ({','.join(str(int(i)) for i in only_ids)})", (disk_id,)).fetchall()
     else:
         rows = con.execute("SELECT id, path, duration FROM files WHERE disk_id=? AND kind IN ('video','audio') AND tr_state=0 "
                            "AND duration >= 5 ORDER BY path", (disk_id,)).fetchall()
@@ -82,7 +111,13 @@ def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None 
     if not (paths.WHISPER_MODEL / "model.bin").exists():
         emit({"ev": "error", "msg": "Falta el modelo de Whisper en la carpeta models/whisper"})
         return
-    model = load_whisper(bool(st["use_gpu"]), emit)
+    use_gpu = bool(st["use_gpu"])
+    try:
+        model = load_whisper(use_gpu, emit)
+    except Exception as ex:
+        emit({"ev": "error", "msg": f"No se pudo cargar el modelo de Whisper ({ex}). "
+                                    "Comprueba los componentes o vuelve a intentarlo."})
+        return
     from .reconnect import DiskRoot
     dr = DiskRoot(root, con.execute("SELECT * FROM disks WHERE id=?", (disk_id,)).fetchone(), emit, ctl)
     lang = st["whisper_lang"] or "es"
@@ -90,6 +125,7 @@ def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None 
     t0 = time.time()
     secs_done = 0.0
     secs_total = sum((r["duration"] or 0) for r in rows)
+    failed_run: list[int] = []
     for i, r in enumerate(rows):
         ctl.wait()
         if ctl.stop:
@@ -99,6 +135,8 @@ def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None 
         state = 2
         dur = r["duration"] or 0
         last_cur = 0.0
+        detected = lang
+        audio = None
         try:
             try:
                 audio = load_audio(dr.root + r["path"])
@@ -108,19 +146,12 @@ def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None 
                 audio = load_audio(dr.root + r["path"])
             if audio.size < 16000:
                 raise RuntimeError("sin pista de audio")
-            segments, info = model.transcribe(
-                audio, language=lang, beam_size=1, vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 700}, condition_on_previous_text=False,
-                no_speech_threshold=0.6)
-            for s in segments:
-                if ctl.stop:
-                    break
-                txt = (s.text or "").strip()
-                if not txt or HALLUCINATIONS.search(txt):
-                    continue
-                if s.no_speech_prob > 0.7 and s.avg_logprob < -0.9:
-                    continue
-                segs_out.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": txt})
+        except Exception as ex:
+            emit({"ev": "log", "msg": f"whisper falló en {r['path']}: {ex}"})
+            state = 3
+        if state != 3:
+            def on_segment(s):
+                nonlocal last_cur
                 now = time.time()
                 if dur > 0 and now - last_cur >= PROGRESS_EVERY:
                     last_cur = now
@@ -130,22 +161,40 @@ def whisper_disk(disk_id: int, root: str, emit, ctl, only_ids: list[int] | None 
                     emit({"ev": "progress", "done": i, "total": total, "current": r["path"], "mbps": speed,
                           "eta": (secs_total - secs_now) / speed if speed > 0 else None,
                           "cur_done": min(s.end, dur), "cur_total": dur})
-            words = sum(len(s["text"].split()) for s in segs_out)
-            state = 1 if words >= 3 else 2
-            detected = getattr(info, "language", lang)
-        except Exception as ex:
-            emit({"ev": "log", "msg": f"whisper falló en {r['path']}: {ex}"})
-            detected = lang
-            state = 3
+            try:
+                try:
+                    segs_out, info = _transcribe(model, audio, lang, ctl, on_segment)
+                except Exception as ex:
+                    if not (use_gpu and _is_gpu_failure(ex)):
+                        raise
+                    emit({"ev": "log", "msg": f"Whisper no puede seguir en la GPU ({ex}); pruebo en CPU"})
+                    use_gpu = False
+                    model = load_whisper(False, emit)
+                    segs_out, info = _transcribe(model, audio, lang, ctl, on_segment)
+                words = sum(len(s["text"].split()) for s in segs_out)
+                state = 1 if words >= 3 else 2
+                detected = getattr(info, "language", lang)
+                failed_run.clear()
+            except Exception as ex:
+                emit({"ev": "log", "msg": f"whisper falló en {r['path']}: {ex}"})
+                state = 3
+                failed_run.append(r["id"])
+                if len(failed_run) >= WHISPER_FAILED_RUN:
+                    con.executemany("UPDATE files SET tr_state=0 WHERE id=?", [(fid,) for fid in failed_run])
+                    emit({"ev": "error", "msg": f"Whisper ha fallado en {len(failed_run)} clips seguidos ({ex}). "
+                                                "Se detiene la transcripción; esos clips quedan pendientes."})
+                    return
         if ctl.stop:
             emit({"ev": "stopped"})
             return
         with db.Tx(con):
             if state == 1:
                 text = " ".join(s["text"] for s in segs_out)
-                con.execute("INSERT OR REPLACE INTO transcripts(file_id, lang, text, segments, created) "
-                            "VALUES(?,?,?,?,?)", (r["id"], detected, text,
-                                                  json.dumps(segs_out, ensure_ascii=False), now_iso()))
+                con.execute("INSERT INTO transcripts(file_id, lang, text, segments, created) "
+                            "VALUES(?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET lang=excluded.lang, "
+                            "text=excluded.text, segments=excluded.segments, created=excluded.created",
+                            (r["id"], detected, text,
+                             json.dumps(segs_out, ensure_ascii=False), now_iso()))
             con.execute("UPDATE files SET tr_state=? WHERE id=?", (state, r["id"]))
         secs_done += r["duration"] or 0
         el = time.time() - t0
@@ -174,7 +223,6 @@ def visual_disk(disk_id: int, emit, ctl) -> None:
     from PIL import Image
     import numpy as np
 
-    st = Settings()
     con = db.catalog()
     thc = db.thumbs()
     vc = db.vectors()
@@ -193,6 +241,7 @@ def visual_disk(disk_id: int, emit, ctl) -> None:
     B = 48
     t0 = time.time()
     done = 0
+    skipped = 0
     for i in range(0, total, B):
         ctl.wait()
         if ctl.stop:
@@ -211,67 +260,64 @@ def visual_disk(disk_id: int, emit, ctl) -> None:
                     pass
         vecs = model.encode(imgs, batch_size=64, convert_to_numpy=True, normalize_embeddings=True,
                             show_progress_bar=False) if imgs else []
+        stored = set()
         with db.Tx(vc):
             for (fid, k), v in zip(keys, vecs):
                 vc.execute("INSERT OR REPLACE INTO emb(file_id, idx, vec) VALUES(?,?,?)",
                            (fid, k, v.astype(np.float16).tobytes()))
+                stored.add(fid)
         with db.Tx(con):
             for r in chunk:
-                con.execute("UPDATE files SET emb_state=1 WHERE id=?", (r["id"],))
+                if r["id"] in stored:
+                    con.execute("UPDATE files SET emb_state=1 WHERE id=?", (r["id"],))
+        skipped += len(chunk) - len(stored)
         done += len(chunk)
         el = time.time() - t0
         rate = done / el if el else 0
         emit({"ev": "progress", "done": done, "total": total, "eta": (total - done) / rate if rate else None})
+    if skipped:
+        emit({"ev": "log", "msg": f"{skipped} ficheros sin miniaturas legibles: sus huellas visuales quedan pendientes"})
     emit({"ev": "done"})
 
 
 def visual_server(emit) -> None:
-    """Proceso residente: carga el modelo de texto multilingüe y todas las huellas; responde consultas."""
+    """Proceso residente: carga las huellas visuales y responde consultas de texto."""
     import numpy as np
+    from .visual_index import VisualIndex, VisualUnavailable
 
-    # las consultas de texto son instantáneas en CPU: no despertamos la GPU para esto
-    dev = "cpu"
-    from sentence_transformers import SentenceTransformer
-    import torch
-    text_model = SentenceTransformer(str(paths.CLIP_TEXT_MODEL), device=dev)
+    index = VisualIndex()
 
-    state = {"ids": None, "M": None}
+    def load() -> int:
+        try:
+            index.load()
+            index.warm()
+        except VisualUnavailable as ex:
+            emit({"ev": "log", "msg": str(ex)})
+            return 0
+        return len(index)
 
-    def load():
-        vc = db.vectors()
-        rows = vc.execute("SELECT file_id, vec FROM emb").fetchall()
-        if not rows:
-            state["ids"], state["M"] = np.zeros(0, dtype=np.int64), None
-            return
-        ids = np.fromiter((r[0] for r in rows), dtype=np.int64, count=len(rows))
-        M = np.frombuffer(b"".join(r[1] for r in rows), dtype=np.float16).reshape(len(rows), -1)
-        state["ids"] = ids
-        state["M"] = torch.from_numpy(M.astype(np.float32)).to(dev)
-        vc.close()
-
-    load()
-    emit({"ev": "ready", "n": int(len(state["ids"]))})
+    available = load()
+    emit({"ev": "ready", "n": available})
     for line in sys.stdin:
         try:
             req = json.loads(line)
         except Exception:
             continue
         if req.get("reload"):
-            load()
-            emit({"ev": "reloaded", "n": int(len(state["ids"]))})
+            available = load()
+            emit({"ev": "reloaded", "n": available})
             continue
         q = req.get("q", "")
         rid = req.get("id")
-        if state["M"] is None or not q:
+        if not available or not q:
             emit({"ev": "result", "id": rid, "ids": []})
             continue
-        t = text_model.encode([q], convert_to_tensor=True, normalize_embeddings=True).to(dev).float()
-        scores = (state["M"] @ t[0]).cpu().numpy()
+        scores = index.scores(q)
         # máximo por fichero (varios fotogramas por clip)
         order = np.argsort(-scores)
         best: dict[int, float] = {}
         for k in order[:20000]:
-            fid = int(state["ids"][k])
+            fid = int(index.file_ids[k])
             if fid not in best:
                 best[fid] = float(scores[k])
             if len(best) >= 1500:

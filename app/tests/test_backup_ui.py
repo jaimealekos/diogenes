@@ -313,7 +313,8 @@ class TestAssignBackupFlow(_GuiCase):
         lib = _FakeLib(drive_row(), [])
         dlg = self._dialog(b, lib)
         dlg._candidate = backup_candidates([b], drive_row(), [b], None)[0]
-        dlg._assign("")
+        with patch("diogenes.gui.backup_dialogs.drives.list_volumes", return_value=[b]):
+            dlg._assign("")
         info = drives.read_id_info(root)
         self.assertEqual(info["rol"], "copia")
         self.assertEqual(info["copia_de"], "aaaa")

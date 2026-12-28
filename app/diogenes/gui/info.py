@@ -6,15 +6,18 @@ import re
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
                                QCompleter)
 
-from ..core.util import KIND_LABEL, fmt_date, fmt_dur, fmt_fps, fmt_size, iso_local, res_label
+from ..core.util import KIND_LABEL, fmt_date, fmt_dur, fmt_fps, fmt_int, fmt_size, iso_local, res_label
 from . import skin as S
-from .common import button, head, html_escape, label, thumbs
+from .common import FlowLayout, button, head, html_escape, label, thumbs
 
-ROW_PAD = 5   # espacio vertical (px) arriba y abajo de cada fila de la ficha
+ROW_PAD = 4      # espacio vertical (px) arriba y abajo de cada fila de la ficha
+PANE_PAD = 20    # margen de la ficha por los cuatro lados
+THUMB_PAD = 8    # alto extra de la miniatura grande para la tira de fotogramas
+KEY_COL_W = 76   # ancho de la columna de rótulos
 
 
 _ACC = {"a": "aáàä", "e": "eéèë", "i": "iíìï", "o": "oóòö", "u": "uúùü", "n": "nñ"}
@@ -50,9 +53,6 @@ class BigThumb(QWidget):
             thumbs().get(fid, i)
         self.update()
 
-    def resizeEvent(self, e):
-        self.setFixedHeight(int(self.width() * 9 / 16) + 8)
-
     def mouseMoveEvent(self, e):
         if self.n > 1:
             f = min(self.n - 1, int(e.position().x() / max(1, self.width()) * self.n))
@@ -69,8 +69,8 @@ class BigThumb(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         r = QRect(0, 0, self.width(), self.height() - 6)
-        p.fillRect(r, sk.c("thumb_bg"))
-        p.setPen(QPen(sk.c("border"), 1))
+        p.fillRect(r, sk.c("surface-2"))
+        p.setPen(QPen(sk.c("rule"), 1))
         p.drawRect(r.adjusted(0, 0, -1, -1))
         pm = thumbs().get(self.fid, self.frame) if (self.fid and self.n) else None
         if pm is not None and not pm.isNull():
@@ -78,13 +78,13 @@ class BigThumb(QWidget):
             p.drawPixmap(QRect(r.left() + (r.width() - s.width()) // 2, r.top() + (r.height() - s.height()) // 2,
                                s.width(), s.height()), pm)
         else:
-            p.setPen(sk.c("dd"))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "sin miniatura" if self.fid else "")
+            p.setPen(sk.c("text-tertiary"))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Sin miniatura" if self.fid else "")
         if self.n > 1:
             seg = (self.width() - (self.n - 1) * 2) / self.n
             for i in range(self.n):
                 p.fillRect(QRect(int(i * (seg + 2)), self.height() - 3, int(seg), 2),
-                           sk.c("accent") if i == self.frame else sk.c("dd"))
+                           sk.c("accent-text") if i == self.frame else sk.c("text-tertiary"))
         p.end()
 
 
@@ -126,11 +126,10 @@ class Stars(QWidget):
     def paintEvent(self, e):
         sk = S.current()
         p = QPainter(self)
-        p.setFont(sk.font(3))
         show = self.hover if self.hover > 0 else self.value
         for i in range(5):
-            p.setPen(sk.c("accent2") if i < show else sk.c("dd"))
-            p.drawText(QRect(i * 20, 0, 20, 22), Qt.AlignmentFlag.AlignCenter, "★")
+            color = sk.hex("accent-text") if i < show else sk.hex("text-tertiary")
+            p.drawPixmap(QRect(i * 20 + 2, 3, 16, 16), sk.pixmap("star", color, 16))
         p.end()
 
 
@@ -154,11 +153,11 @@ class TagBar(QWidget):
     def set_tags(self, tags):
         sk = S.current()
         self.tags = tags
-        parts = [f'<a href="t:{html_escape(t)}" style="color:{sk.hex("accent")}; text-decoration:none">#{html_escape(t)}</a>'
+        parts = [f'<a href="t:{html_escape(t)}" style="color:{sk.hex("accent-text")}; text-decoration:none">#{html_escape(t)}</a>'
                  for t in tags]
-        parts.append(f'<a href="add" style="color:{sk.hex("dim")}; text-decoration:none">[+ etiqueta]</a>')
+        parts.append(f'<a href="add" style="color:{sk.hex("text-secondary")}; text-decoration:none">Añadir etiqueta</a>')
         if tags:
-            parts.append(f'<a href="del" style="color:{sk.hex("dd")}; text-decoration:none">[−]</a>')
+            parts.append(f'<a href="del" style="color:{sk.hex("text-tertiary")}; text-decoration:none">Quitar</a>')
         self.lab.setText("&nbsp; ".join(parts))
 
     def _link(self, href):
@@ -167,7 +166,7 @@ class TagBar(QWidget):
         elif href == "del":
             m = QMenu(self)
             for t in self.tags:
-                m.addAction(f"quitar #{t}", lambda t=t: self.remove_requested.emit(t))
+                m.addAction(f"Quitar #{t}", lambda t=t: self.remove_requested.emit(t))
             m.exec(self.cursor().pos())
         elif href.startswith("t:"):
             self.tag_clicked.emit(href[2:])
@@ -181,6 +180,9 @@ class InfoPanel(QWidget):
         self.setObjectName("InfoPane")
         self.cur = None          # ("file", row) | ("folder", row) | ("multi", ids)
         self.highlight: list[str] = []
+        self._notes_target = None      # ("file"|"folder", id) al que pertenece la nota en curso
+        self._notes_dirty = False
+        self._preserve_notes = False
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.scroll = QScrollArea()
@@ -193,9 +195,11 @@ class InfoPanel(QWidget):
         self.body.setMinimumWidth(10)
         self.scroll.setWidget(self.body)
         self.lay = QVBoxLayout(self.body)
-        self.lay.setContentsMargins(12, 10, 12, 12)
-        self.lay.setSpacing(8)
-        self.title = head("selección")
+        self.lay.setContentsMargins(PANE_PAD, PANE_PAD, PANE_PAD, PANE_PAD)
+        self.lay.setSpacing(12)
+        self.title = head("Selección")
+        self.title.setTextFormat(Qt.TextFormat.RichText)
+        self.title.setWordWrap(True)
         self.lay.addWidget(self.title)
         self.big = BigThumb()
         self.lay.addWidget(self.big)
@@ -216,17 +220,17 @@ class InfoPanel(QWidget):
         self.stars = Stars()
         self.stars.changed.connect(self._rate)
         self.lay.addWidget(self.stars)
-        self.notes_head = label("── notas ──", "Dim")
+        self.notes_head = label("Notas", "Block")
         self.lay.addWidget(self.notes_head)
         self.notes = QPlainTextEdit()
         self.notes.setPlaceholderText("Escribe aquí lo que recuerdes de este material…")
         self.notes.setFixedHeight(70)
         self._notes_timer = QTimer(self)
         self._notes_timer.setSingleShot(True)
-        self._notes_timer.timeout.connect(self._save_notes)
-        self.notes.textChanged.connect(lambda: self._notes_timer.start(700))
+        self._notes_timer.timeout.connect(self.flush_notes)
+        self.notes.textChanged.connect(self._notes_changed)
         self.lay.addWidget(self.notes)
-        self.tr_head = label("── transcripción (whisper) ──", "Dim")
+        self.tr_head = label("Transcripción", "Block")
         self.lay.addWidget(self.tr_head)
         self.tr = QLabel()
         self.tr.setTextFormat(Qt.TextFormat.RichText)
@@ -235,10 +239,9 @@ class InfoPanel(QWidget):
         self.tr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lay.addWidget(self.tr)
         self.actions = QWidget()
-        self.act_lay = QGridLayout(self.actions)
-        self.act_lay.setContentsMargins(0, 4, 0, 0)
-        self.act_lay.setSpacing(6)
-        self.lay.addWidget(self.actions)
+        self.act_lay = FlowLayout(self.actions)
+        # lo que se hace con el clip va arriba, bajo la imagen: al final quedaba tras la transcripción
+        self.lay.insertWidget(2, self.actions)
         self.lay.addStretch(1)
         self.basket_cb = None
         self.transcribe_cb = None
@@ -246,6 +249,12 @@ class InfoPanel(QWidget):
         state.connected_changed.connect(self.refresh)
 
     # ------------------------------------------------------------------
+    def resizeEvent(self, e):
+        # El alto sale del ancho de la ficha y no del de la miniatura: si dependiera del hueco que deja
+        # la barra de desplazamiento, ponerla y quitarla se provocarían una a otra sin fin.
+        self.big.setFixedHeight((self.width() - 2 * PANE_PAD) * 9 // 16 + THUMB_PAD)
+        super().resizeEvent(e)
+
     def _clear_actions(self):
         while self.act_lay.count():
             w = self.act_lay.takeAt(0).widget()
@@ -253,27 +262,23 @@ class InfoPanel(QWidget):
                 w.deleteLater()
 
     def _add_action(self, text, icon, cb, enabled=True, tip=""):
-        b = button(text, icon, cb=cb, tip=tip)
+        b = button(text, icon, "Small", cb=cb, tip=tip)
         b.setEnabled(enabled)
-        n = self.act_lay.count()
-        b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.act_lay.addWidget(b, n // 2, n % 2)
+        self.act_lay.addWidget(b)
+        self.actions.updateGeometry()
         return b
 
-
     def _set_title(self, inner_html: str):
-        """Cabecera de la ficha: llamada al margen del libro."""
-        sk = S.current()
-        self.title.setText(f'<span style="color:{sk.hex("accent")}; font-variant:small-caps">* ficha</span><br>'
-                           f'<span style="color:{sk.hex("fg_strong")}; font-size:{sk.font_size + 4}pt">{inner_html}</span>')
+        """Nombre de lo seleccionado, como título de la ficha."""
+        self.title.setText(inner_html)
+
     def show_empty(self):
         self.cur = None
         sk = S.current()
-        self._set_title("nada seleccionado")
+        self._set_title("Nada seleccionado")
         self.big.set_file(None, 0, "")
         self.big.hide()
-        t = self.lib.totals()
-        self.kv.setText(f'<p style="color:{sk.hex("dim")}">Selecciona un clip para ver sus datos.<br>'
+        self.kv.setText(f'<p style="color:{sk.hex("text-secondary")}">Selecciona un clip para ver sus datos.<br>'
                         f'Pasa el ratón por encima de una miniatura para recorrer el clip.</p>')
         for w in (self.tags, self.stars, self.notes, self.notes_head, self.tr, self.tr_head):
             w.hide()
@@ -282,17 +287,23 @@ class InfoPanel(QWidget):
     def refresh(self):
         if self.cur is None:
             return
+        keep_notes = self.notes.hasFocus() or self._notes_dirty
+        self.flush_notes()
         kind, obj = self.cur
-        if kind == "file":
-            r = self.lib.file(obj["id"])
-            if r:
-                self.show_file(r)
-        elif kind == "folder":
-            r = self.lib.folder(obj["id"])
-            if r:
-                self.show_folder(r)
-        elif kind == "multi":
-            self.show_multi(obj)
+        self._preserve_notes = keep_notes
+        try:
+            if kind == "file":
+                r = self.lib.file(obj["id"])
+                if r:
+                    self.show_file(r)
+            elif kind == "folder":
+                r = self.lib.folder(obj["id"])
+                if r:
+                    self.show_folder(r)
+            elif kind == "multi":
+                self.show_multi(obj)
+        finally:
+            self._preserve_notes = False
 
     def _kv(self, rows):
         sk = S.current()
@@ -300,14 +311,20 @@ class InfoPanel(QWidget):
         for k, v in rows:
             if v is None or v == "":
                 continue
-            h += (f'<tr><td style="color:{sk.hex("dim")}; padding:{ROW_PAD}px 10px {ROW_PAD}px 0" valign="top" '
-                  f'width="72">{k}</td>'
-                  f'<td style="color:{sk.hex("fg")}; padding:{ROW_PAD}px 0">{v}</td></tr>')
+            h += (f'<tr><td style="color:{sk.hex("text-secondary")}; padding:{ROW_PAD}px 10px {ROW_PAD}px 0" valign="top" '
+                  f'width="{KEY_COL_W}">{k[0].upper()}{k[1:]}</td>'
+                  f'<td style="color:{sk.hex("text")}; padding:{ROW_PAD}px 0">{v}</td></tr>')
         return h + "</table>"
 
     def show_file(self, r):
+        self.flush_notes()
+        fresh = self.lib.file(r["id"])
+        if fresh is not None:
+            r = fresh
         sk = S.current()
         self.cur = ("file", r)
+        self._notes_target = ("file", r["id"])
+        self._notes_dirty = False
         name = html_escape(r["name"])
         self._set_title(name)
         self.big.show()
@@ -315,22 +332,22 @@ class InfoPanel(QWidget):
         letter = self.state.letter(r["disk_id"])
         on = letter is not None
         root = self.state.source_root(r["disk_id"])
-        dim = sk.hex("dim")
+        dim = sk.hex("text-secondary")
         if on:
-            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("accent")}">'
-                        f'● conectado ({letter})</span>')
+            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("accent-text")}">'
+                        f'conectado en {letter}</span>')
         elif self.state.via_backup(r["disk_id"]):
-            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("accent")}">'
-                        f'◆ desde su copia ({root[:2]})</span>')
+            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("accent-text")}">'
+                        f'desde su copia en {root[:2]}</span>')
         else:
-            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("dd")}">'
-                        f'○ en la estantería</span>')
+            disk_txt = (f'{html_escape(r["disk_name"])} <span style="color:{sk.hex("text-tertiary")}">'
+                        f'desconectado</span>')
         folder = r["path"].rsplit("\\", 1)[0] if "\\" in r["path"] else ""
         src_txt = {"cámara": "metadatos de cámara", "meta": "metadatos", "exif": "EXIF", "bwf": "grabadora",
                    "carpeta": "nombre de carpeta", "mtime": "fecha del fichero"}.get(r["shoot_src"] or "", "")
         img = None
         if r["width"]:
-            parts = [f'<span style="color:{sk.hex("accent2")}">{res_label(r["width"], r["height"])}</span> '
+            parts = [f'<span style="color:{sk.hex("text")}">{res_label(r["width"], r["height"])}</span> '
                      f'{r["width"]}×{r["height"]}']
             if r["fps"]:
                 parts.append(fmt_fps(r["fps"], bool(r["interlaced"])))
@@ -364,11 +381,11 @@ class InfoPanel(QWidget):
                 rec_extra.append((k, html_escape(str(extra[k]))))
         rows = [
             ("disco", disk_txt),
-            ("carpeta", f'<a href="folder" style="color:{sk.hex("info")}; text-decoration:none">'
+            ("carpeta", f'<a href="folder" style="color:{sk.hex("info-text")}; text-decoration:none">'
                         f'{brk(html_escape(folder)) or "/"}</a>'),
-            ("rodaje", f'{fmt_date(r["shoot_date"], True)} <span style="color:{dim}">({src_txt})</span>'),
-            ("fichero", f'<span style="color:{dim}">creado {iso_local(r["ctime"])[:16] if r["ctime"] else "—"} · '
-                        f'modif. {iso_local(r["mtime"])[:16] if r["mtime"] else "—"}</span>'),
+            ("rodaje", f'{fmt_date(r["shoot_date"], True)} <span style="color:{dim}"><br>según {src_txt}</span>'),
+            ("fichero", f'<span style="color:{dim}">creado {fmt_date(iso_local(r["ctime"]), True) if r["ctime"] else "—"}<br>'
+                        f'modificado {fmt_date(iso_local(r["mtime"]), True) if r["mtime"] else "—"}</span>'),
             ("imagen", img),
             ("duración", dur),
             ("cámara", html_escape(r["camera"]) if r["camera"] else None),
@@ -379,9 +396,9 @@ class InfoPanel(QWidget):
             ("auxiliares", side_txt),
         ] + rec_extra
         if r["probe"] == 0 and r["kind"] in ("video", "audio", "photo", "raw"):
-            rows.append(("estado", f'<span style="color:{sk.hex("accent2")}">pendiente de analizar</span>'))
+            rows.append(("estado", f'<span style="color:{sk.hex("warning-text")}">pendiente de analizar</span>'))
         elif r["probe"] == 2:
-            rows.append(("estado", f'<span style="color:{sk.hex("danger")}">no se pudo leer (¿fichero dañado?)</span>'))
+            rows.append(("estado", f'<span style="color:{sk.hex("error-text")}">no se pudo leer; puede que el fichero esté dañado</span>'))
         self.kv.setText(self._kv(rows))
         self.tags.show()
         self.tags.set_tags(self.lib.tags_for("file", r["id"]))
@@ -390,7 +407,8 @@ class InfoPanel(QWidget):
         self.notes_head.show()
         self.notes.show()
         self.notes.blockSignals(True)
-        self.notes.setPlainText(r["notes"] or "")
+        if not self._preserve_notes:
+            self.notes.setPlainText(r["notes"] or "")
         self.notes.blockSignals(False)
         # transcripción
         t = self.lib.transcript(r["id"]) if r["tr_state"] == 1 else None
@@ -401,57 +419,70 @@ class InfoPanel(QWidget):
         elif r["kind"] in ("video", "audio") and r["tr_state"] == 2:
             self.tr_head.show()
             self.tr.show()
-            self.tr.setText(f'<span style="color:{dim}">sin voz detectada</span>')
+            self.tr.setText(f'<span style="color:{dim}">Sin voz detectada</span>')
         else:
             self.tr_head.hide()
             self.tr.hide()
         # acciones
         self._clear_actions()
-        if on:
-            self._add_action("reproducir", "play", lambda: self.state.open_file(r))
-            self._add_action("carpeta", "open", lambda: self.state.reveal(row=r))
+        served = root is not None
+        if served:
+            self._add_action("Reproducir", "play", lambda: self.state.open_file(r))
+            self._add_action("Carpeta", "open", lambda: self.state.reveal(row=r))
         else:
-            self._add_action(f"conecta {r['disk_name']}", "plug", None, enabled=False,
+            self._add_action(f"Conecta {r['disk_name']}", "plug", None, enabled=False,
                              tip="El disco no está conectado. Pínchalo para reproducir o copiar.")
-        self._add_action("a cesta", "basket", lambda: self.basket_cb and self.basket_cb([r["id"]]))
-        self._add_action("copiar ruta", "copy", lambda: QGuiApplication.clipboard().setText(
+        self._add_action("A cesta", "basket", lambda: self.basket_cb and self.basket_cb([r["id"]]))
+        self._add_action("Copiar ruta", "copy", lambda: QGuiApplication.clipboard().setText(
             (letter or r["disk_name"]) + "\\" + r["path"]))
         if on and r["kind"] in ("video", "audio") and self.transcribe_cb:
-            self._add_action("transcribir", "wave", lambda: self.transcribe_cb(r["disk_id"], [r["id"]]))
+            self._add_action("Transcribir", "wave", lambda: self.transcribe_cb(r["disk_id"], [r["id"]]))
 
     def _render_transcript(self, segs):
         sk = S.current()
-        words = [w for w in self.highlight if len(w) >= 3]
+        color = sk.hex("text-selection")
+        words: list[str] = []
+        seen = set()
+        for w in sorted((w for w in self.highlight if len(w) >= 3), key=len, reverse=True):
+            esc = html_escape(w)
+            if esc not in seen:
+                seen.add(esc)
+                words.append(_accent_rx(esc))
+        rx = re.compile("|".join(f"(?:{p})" for p in words), re.IGNORECASE) if words else None
         out = []
         for s in segs[:400]:
             t = int(s.get("start", 0))
             txt = html_escape(s.get("text", "").strip())
-            for w in words:
-                txt = re.sub(f"({_accent_rx(html_escape(w))})",
-                             f'<span style="background:{sk.hex("accent2")}; color:{sk.hex("bg")}">\\1</span>',
-                             txt, flags=re.IGNORECASE)
-            out.append(f'<span style="color:{sk.hex("dim")}">{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}</span> {txt}')
+            if rx is not None:
+                txt = rx.sub(lambda m: f'<span style="background:{color}">{m.group(0)}</span>', txt)
+            out.append(f'<span style="color:{sk.hex("text-secondary")}">{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}</span> {txt}')
         return "<br>".join(out)
 
     def show_folder(self, f):
+        self.flush_notes()
+        fresh = self.lib.folder(f["id"])
+        if fresh is not None:
+            f = fresh
         sk = S.current()
         self.cur = ("folder", f)
-        self._set_title(f'▸ {html_escape(f["name"] or "/")}')
+        self._notes_target = ("folder", f["id"])
+        self._notes_dirty = False
         self.big.hide()
         d = self.lib.disk(f["disk_id"])
+        self._set_title(html_escape(f["name"] or d["name"]))
         letter = self.state.letter(f["disk_id"])
         root = self.state.source_root(f["disk_id"])
         if letter:
-            disk_txt = f' <span style="color:{sk.hex("accent")}">● {letter}</span>'
+            disk_txt = f' <span style="color:{sk.hex("accent-text")}">conectado en {letter}</span>'
         elif self.state.via_backup(f["disk_id"]):
-            disk_txt = f' <span style="color:{sk.hex("accent")}">◆ desde su copia ({root[:2]})</span>'
+            disk_txt = f' <span style="color:{sk.hex("accent-text")}">desde su copia en {root[:2]}</span>'
         else:
             disk_txt = ""
         rows = [
             ("disco", html_escape(d["name"]) + disk_txt),
             ("ruta", brk(html_escape(f["path"] or "/"))),
             ("jornada", fmt_date(f["date_hint"]) if f["date_hint"] else None),
-            ("contenido", f'{f["file_count"]} ficheros · {fmt_size(f["total_size"])}'),
+            ("contenido", f'{fmt_int(f["file_count"])} ficheros · {fmt_size(f["total_size"])}'),
             ("material", fmt_dur(f["media_seconds"], True) if f["media_seconds"] else None),
         ]
         self.kv.setText(self._kv(rows))
@@ -461,23 +492,25 @@ class InfoPanel(QWidget):
         self.notes_head.show()
         self.notes.show()
         self.notes.blockSignals(True)
-        self.notes.setPlainText(f["notes"] or "")
+        if not self._preserve_notes:
+            self.notes.setPlainText(f["notes"] or "")
         self.notes.blockSignals(False)
         self.tr.hide()
         self.tr_head.hide()
         self._clear_actions()
-        self._add_action("explorar", "folder", lambda: self.state.open_folder_requested.emit(f["id"]))
-        if letter:
-            self._add_action("abrir en Windows", "open", lambda: self.state.reveal(folder_row=f))
+        self._add_action("Explorar", "folder", lambda: self.state.open_folder_requested.emit(f["id"]))
+        if root is not None:
+            self._add_action("Abrir en Windows", "open", lambda: self.state.reveal(folder_row=f))
 
     def show_multi(self, ids):
+        self.flush_notes()
+        self._notes_target = None
+        self._notes_dirty = False
         sk = S.current()
         self.cur = ("multi", ids)
-        rows = self.lib.rows(ids[:5000])
-        size = sum((r["size"] or 0) for r in rows.values())
-        dur = sum((r["duration"] or 0) for r in rows.values())
-        disks = sorted({r["disk_name"] for r in rows.values()})
-        self._set_title(f"{len(ids)} elementos")
+        totals = self.lib.selection_totals(ids)
+        size, dur, disks = totals["size"], totals["seconds"], totals["disks"]
+        self._set_title(f"{fmt_int(len(ids))} elementos")
         self.big.hide()
         self.kv.setText(self._kv([("tamaño", fmt_size(size)), ("material", fmt_dur(dur, True)),
                                   ("discos", html_escape(", ".join(disks)))]))
@@ -490,7 +523,7 @@ class InfoPanel(QWidget):
         self.tr.hide()
         self.tr_head.hide()
         self._clear_actions()
-        self._add_action("añadir a cesta", "basket", lambda: self.basket_cb and self.basket_cb(list(ids)))
+        self._add_action("Añadir a cesta", "basket", lambda: self.basket_cb and self.basket_cb(list(ids)))
 
     # ------------------------------------------------------------------
     def _ids(self):
@@ -534,15 +567,30 @@ class InfoPanel(QWidget):
         typ, ids = self._ids()
         if typ != "file":
             return
-        for i in ids:
-            self.lib.set_rating(i, v)
+        if len(ids) > 1:
+            what = (f"¿Quitar la valoración a {len(ids)} clips?" if not v else
+                    f"¿Valorar {len(ids)} clips con {v} de 5?")
+            if QMessageBox.question(self, "Valorar", what) != QMessageBox.StandardButton.Yes:
+                return
+        self.lib.set_rating(ids, v)
         self.state.files_changed.emit(ids)
 
-    def _save_notes(self):
-        if not self.cur or self.cur[0] not in ("file", "folder"):
+    def _notes_changed(self):
+        self._notes_dirty = True
+        self._notes_timer.start(700)
+
+    def flush_notes(self):
+        self._notes_timer.stop()
+        if not self._notes_dirty or self._notes_target is None:
             return
-        k, o = self.cur
-        self.lib.set_notes(k, o["id"], self.notes.toPlainText())
+        kind, oid = self._notes_target
+        self._notes_dirty = False
+        self.lib.set_notes(kind, oid, self.notes.toPlainText())
+        self.state.files_changed.emit([oid] if kind == "file" else [])
+
+    def closeEvent(self, e):
+        self.flush_notes()
+        super().closeEvent(e)
 
     def _kv_link(self, href):
         if href == "folder" and self.cur and self.cur[0] == "file":

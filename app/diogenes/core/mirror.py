@@ -11,7 +11,7 @@ import os
 import shutil
 import stat
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:  # solo para anotar; no se importa en tiempo de ejecución
@@ -26,7 +26,17 @@ EXCLUDED_DIRS = {"$recycle.bin", "system volume information"}
 EXCLUDED_ROOT_DIRS = {".diogenes_backup"}
 EXCLUDED_ROOT_FILES = {".diogenes_id"}
 LONG_PREFIX = "\\\\?\\"
-LONG_THRESHOLD = 240
+
+# Equivalencia de nombres de Windows: mayúsculas carácter a carácter. `casefold`
+# junta nombres que Windows distingue (p. ej. «Straße» y «Strasse»).
+def _path_key(text: str) -> str:
+    return "".join(ch.upper() if len(ch.upper()) == 1 else ch for ch in text)
+
+
+_EXCLUDED_DIRS_KEY = {_path_key(x) for x in EXCLUDED_DIRS}
+_EXCLUDED_ROOT_DIRS_KEY = {_path_key(x) for x in EXCLUDED_ROOT_DIRS}
+_EXCLUDED_ROOT_FILES_KEY = {_path_key(x) for x in EXCLUDED_ROOT_FILES}
+_PARTIAL_KEY = _path_key(PARTIAL_SUFFIX)
 
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
@@ -91,6 +101,10 @@ class VerifyResult:
     repaired: list[str]                # rel de ficheros cuyo contenido no coincidía y se recopiaron
     failed: list[tuple[str, str]]
     stopped: bool
+    missing: int = 0
+    changed: int = 0
+    extra: int = 0
+    unreadable: list[str] = field(default_factory=list)
 
 
 class NotEnoughSpace(Exception):
@@ -117,8 +131,8 @@ def _with_slash(path: str) -> str:
 
 
 def long_path(p: str) -> str:
-    """Añade el prefijo \\\\?\\ de Windows a rutas absolutas de más de 240 caracteres."""
-    if os.name != "nt" or len(p) <= LONG_THRESHOLD or not os.path.isabs(p):
+    """Añade el prefijo \\\\?\\ de Windows a toda ruta absoluta (también las cortas)."""
+    if os.name != "nt" or not os.path.isabs(p):
         return p
     if p.startswith(LONG_PREFIX):
         return p
@@ -149,9 +163,9 @@ def _lost(roots: Roots) -> None:
 
 def _require_disks(src: str, dst: str) -> None:
     if not os.path.isdir(long_path(src)):
-        raise FileNotFoundError(f"No se encuentra el disco A en {src}. ¿Está conectado?")
+        raise FileNotFoundError(f"No se encuentra el disco A en {src}. Comprueba que está conectado.")
     if not os.path.isdir(long_path(dst)):
-        raise FileNotFoundError(f"No se encuentra el disco B en {dst}. ¿Está conectado?")
+        raise FileNotFoundError(f"No se encuentra el disco B en {dst}. Comprueba que está conectado.")
 
 
 def _is_volume_root(path: str, volume_root: str) -> bool:
@@ -165,15 +179,20 @@ def _delete_partial(path: str) -> bool:
         return True
     except FileNotFoundError:
         return False
+    except PermissionError:
+        _make_writable(path)
+        os.remove(long_path(path))
+        return True
 
 
 def _make_writable(path: str) -> None:
     """Quita el atributo de solo lectura para poder mover o borrar."""
-    os.chmod(path, stat.S_IWRITE)
+    os.chmod(long_path(path), stat.S_IWRITE)
 
 
 def _remove_tree(path: str) -> None:
     """Borra un fichero o una carpeta sin seguir enlaces; quita el solo lectura si hace falta."""
+    path = long_path(path)
     if _is_link(path):
         try:
             os.remove(path)          # enlace a fichero
@@ -192,9 +211,18 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path) or os.path.isjunction(path)
 
 
+def _link_kind(e) -> str | None:
+    """Tipo de enlace de una entrada de scandir, o None si no es enlace."""
+    if hasattr(e, "is_junction") and e.is_junction():
+        return "unión de carpetas"
+    if hasattr(e, "is_symlink") and e.is_symlink():
+        return "enlace simbólico"
+    return None
+
+
 def _force_writable(func: Callable, path: str, _exc: BaseException) -> None:
     """Quita el solo lectura y reintenta el borrado (manejador de shutil.rmtree)."""
-    os.chmod(path, stat.S_IWRITE)
+    _make_writable(path)
     func(path)
 
 
@@ -215,12 +243,12 @@ def _under(rel: str, hidden: set[str]) -> bool:
     """True si rel es o está dentro de algo ilegible (fichero o carpeta)."""
     if "" in hidden:
         return True
-    key = rel.casefold()
+    key = _path_key(rel)
     return any(key == h or key.startswith(h + "\\") for h in hidden)
 
 
 def _by_rel(entry: Entry) -> str:
-    return entry.rel.casefold()
+    return _path_key(entry.rel)
 
 
 def _prevent_sleep(on: bool) -> None:
@@ -272,12 +300,13 @@ class _Progress:
         })
 
 
-def scan_tree(root: str, volume_root: str, emit: Callable[[dict], None], ctl: Control, side: str
-              ) -> tuple[dict[str, Entry], dict[str, str], list[str]]:
+def scan_tree(root: str, volume_root: str, emit: Callable[[dict], None], ctl: Control, side: str,
+              links: list[str] | None = None) -> tuple[dict[str, Entry], dict[str, str], list[str]]:
     """Recorre un árbol y devuelve (ficheros, carpetas, ilegibles).
 
-    Las claves son `rel.casefold()` (Windows no distingue mayúsculas). Si side es "B" se
+    Las claves usan la equivalencia de mayúsculas de Windows (`_path_key`). Si side es "B" se
     borran los `*.diogenes_parcial` que encuentre: son temporales propios de una copia cortada.
+    En `links`, si se da, se anotan los enlaces y uniones, en los que no se entra.
     """
     root = _with_slash(root)
     files: dict[str, Entry] = {}
@@ -301,22 +330,39 @@ def scan_tree(root: str, volume_root: str, emit: Callable[[dict], None], ctl: Co
                         break
                     name = e.name
                     rel = rel_dir + "\\" + name if rel_dir else name
+                    abs_entry = _with_slash(abs_dir) + name
                     try:
-                        key = name.casefold()
+                        link = _link_kind(e)
+                        if link is not None:
+                            emit({"ev": "log", "msg": f"no se entra en {link} {side}:{rel}"})
+                            if links is not None:
+                                links.append(rel)
+                            continue
+                        key = _path_key(name)
                         if e.is_dir(follow_symlinks=False):
-                            if key in EXCLUDED_DIRS or (at_root and key in EXCLUDED_ROOT_DIRS):
+                            if key in _EXCLUDED_DIRS_KEY or (at_root and key in _EXCLUDED_ROOT_DIRS_KEY):
                                 continue
-                            dirs[rel.casefold()] = rel
+                            dkey = _path_key(rel)
+                            if dkey in dirs or dkey in files:
+                                unreadable.append(f"{side}:{rel}")
+                                emit({"ev": "log", "msg": f"dos nombres chocan en {side}: {rel}"})
+                                continue
+                            dirs[dkey] = rel
                             subdirs.append(rel)
                         elif e.is_file(follow_symlinks=False):
-                            if key.endswith(PARTIAL_SUFFIX):
-                                if side == "B" and _delete_partial(abs_dir + "\\" + name):
+                            if key.endswith(_PARTIAL_KEY):
+                                if side == "B" and _delete_partial(abs_entry):
                                     removed += 1
                                 continue
-                            if at_root and key in EXCLUDED_ROOT_FILES:
+                            if at_root and key in _EXCLUDED_ROOT_FILES_KEY:
+                                continue
+                            fkey = _path_key(rel)
+                            if fkey in files or fkey in dirs:
+                                unreadable.append(f"{side}:{rel}")
+                                emit({"ev": "log", "msg": f"dos nombres chocan en {side}: {rel}"})
                                 continue
                             st = e.stat()
-                            files[rel.casefold()] = Entry(rel, st.st_size, st.st_mtime)
+                            files[fkey] = Entry(rel, st.st_size, st.st_mtime)
                             seen += 1
                             if seen % SCAN_EVERY == 0:
                                 emit({"ev": "progress", "files": seen, "current": rel})
@@ -340,12 +386,52 @@ def _scan_both(src: str, dst: str, emit: Callable[[dict], None], ctl: Control, r
     emit({"ev": "phase", "phase": 1, "label": "comparando: leyendo el disco A", "total": 0})
     src_files, src_dirs, src_bad = scan_tree(src, roots.src_volume, emit, ctl, "A")
     emit({"ev": "phase", "phase": 2, "label": "leyendo la copia", "total": 0})
-    dst_files, dst_dirs, dst_bad = scan_tree(dst, roots.dst_volume, emit, ctl, "B")
+    links: list[str] = []
+    dst_files, dst_dirs, dst_bad = scan_tree(dst, roots.dst_volume, emit, ctl, "B", links)
+    # Un enlace de B que ocupa el sitio de algo real de A: ni se escribe a través de él ni
+    # se da por copiado.
+    dst_bad.extend(f"B:{rel}" for rel in links
+                   if _path_key(rel) in src_dirs or _path_key(rel) in src_files)
     return src_files, src_dirs, src_bad, dst_files, dst_dirs, dst_bad
 
 
 def _empty_plan() -> Plan:
     return Plan([], [], [], [], 0, 0, 0, 0, [], stopped=True)
+
+
+def _diff_scans(src_files: dict[str, Entry], src_dirs: dict[str, str], src_bad: list[str],
+                dst_files: dict[str, Entry], dst_dirs: dict[str, str], dst_bad: list[str]
+                ) -> tuple[list[Entry], list[Entry], list[Entry], list[str], list[Entry]]:
+    """Compara dos recorridos ya hechos y devuelve las diferencias y los ficheros iguales."""
+    src_hidden = {_path_key(u[2:]) for u in src_bad}
+    dst_hidden = {_path_key(u[2:]) for u in dst_bad}
+    missing: list[Entry] = []
+    changed: list[Entry] = []
+    extra: list[Entry] = []
+    same: list[Entry] = []
+    for key, se in src_files.items():
+        de = dst_files.get(key)
+        if de is None:
+            if not _under(se.rel, dst_hidden):
+                missing.append(se)
+            continue
+        if se.size == de.size and abs(se.mtime - de.mtime) <= MTIME_TOLERANCE:
+            if not _under(se.rel, dst_hidden) and not _under(se.rel, src_hidden):
+                same.append(se)
+        else:
+            changed.append(se)
+    for key, de in dst_files.items():
+        if key in src_files or _under(de.rel, src_hidden):
+            continue
+        extra.append(de)
+    dirs_missing = [rel for key, rel in src_dirs.items()
+                    if key not in dst_dirs and not _under(rel, dst_hidden)]
+    missing.sort(key=_by_rel)
+    changed.sort(key=_by_rel)
+    extra.sort(key=_by_rel)
+    same.sort(key=_by_rel)
+    dirs_missing.sort(key=lambda r: (r.count("\\"), _path_key(r)))
+    return missing, changed, extra, dirs_missing, same
 
 
 def compare(src: str, dst: str, emit: Callable[[dict], None], ctl: Control,
@@ -359,52 +445,47 @@ def compare(src: str, dst: str, emit: Callable[[dict], None], ctl: Control,
     src_files, src_dirs, src_bad, dst_files, dst_dirs, dst_bad = _scan_both(src, dst, emit, ctl, roots)
     if ctl.stop:
         return _empty_plan()
-    src_hidden = {u[2:].casefold() for u in src_bad}
-    dst_hidden = {u[2:].casefold() for u in dst_bad}
-
-    missing: list[Entry] = []
-    changed: list[Entry] = []
-    extra: list[Entry] = []
-    same = 0
-    same_bytes = 0
-    for key, se in src_files.items():
-        de = dst_files.get(key)
-        if de is None:
-            if not _under(se.rel, dst_hidden):
-                missing.append(se)
-            continue
-        if se.size == de.size and abs(se.mtime - de.mtime) <= MTIME_TOLERANCE:
-            same += 1
-            same_bytes += se.size
-        else:
-            changed.append(se)
-    for key, de in dst_files.items():
-        if key in src_files or _under(de.rel, src_hidden):
-            continue
-        extra.append(de)
-
-    dirs_missing = [rel for key, rel in src_dirs.items()
-                    if key not in dst_dirs and not _under(rel, dst_hidden)]
-    missing.sort(key=_by_rel)
-    changed.sort(key=_by_rel)
-    extra.sort(key=_by_rel)
-    dirs_missing.sort(key=lambda r: (r.count("\\"), r.casefold()))
-    return Plan(missing, changed, extra, dirs_missing, same, same_bytes,
+    missing, changed, extra, dirs_missing, same = _diff_scans(
+        src_files, src_dirs, src_bad, dst_files, dst_dirs, dst_bad)
+    return Plan(missing, changed, extra, dirs_missing, len(same), sum(e.size for e in same),
                 len(src_files), sum(e.size for e in src_files.values()),
                 src_bad + dst_bad)
 
 
 def _make_dirs(dst: str, rels: list[str], emit: Callable[[dict], None], roots: Roots,
-               ctl: Control) -> None:
+               ctl: Control) -> list[tuple[str, str]]:
+    failed: list[tuple[str, str]] = []
     for rel in rels:
         ctl.wait()
         if ctl.stop:
-            return
+            return failed
         try:
             os.makedirs(long_path(dst + rel), exist_ok=True)
         except OSError as ex:
             _lost(roots)
             emit({"ev": "log", "msg": f"no se pudo crear la carpeta {rel}: {ex}"})
+            failed.append((rel, str(ex)))
+    return failed
+
+
+def _move_to_trash(entry: Entry, dst: str, trash: str, roots: Roots) -> str | None:
+    """Mueve un fichero de dst a la papelera; None si fue bien o el mensaje de error."""
+    try:
+        source = long_path(dst + entry.rel)
+        target = _free_target(trash + entry.rel)
+        os.makedirs(long_path(os.path.dirname(target)), exist_ok=True)
+        readonly = not os.access(source, os.W_OK)
+        try:
+            os.replace(source, long_path(target))
+        except PermissionError:
+            _make_writable(source)
+            os.replace(source, long_path(target))
+            if readonly:
+                os.chmod(long_path(target), stat.S_IREAD)  # se conserva en la papelera
+        return None
+    except OSError as ex:
+        _lost(roots)
+        return str(ex)
 
 
 def _retire(entries: list[Entry], dst: str, trash: str, roots: Roots, ctl: Control
@@ -416,22 +497,11 @@ def _retire(entries: list[Entry], dst: str, trash: str, roots: Roots, ctl: Contr
         ctl.wait()
         if ctl.stop:
             break
-        try:
-            source = long_path(dst + e.rel)
-            target = _free_target(trash + e.rel)
-            os.makedirs(long_path(os.path.dirname(target)), exist_ok=True)
-            readonly = not os.access(source, os.W_OK)
-            try:
-                os.replace(source, long_path(target))
-            except PermissionError:
-                _make_writable(source)
-                os.replace(source, long_path(target))
-                if readonly:
-                    os.chmod(long_path(target), stat.S_IREAD)  # se conserva en la papelera
+        err = _move_to_trash(e, dst, trash, roots)
+        if err is None:
             moved += 1
-        except OSError as ex:
-            _lost(roots)
-            failed.append((e.rel, str(ex)))
+        else:
+            failed.append((e.rel, err))
     return moved, failed
 
 
@@ -449,14 +519,16 @@ def _walk_dirs(root: str, volume_root: str, ctl: Control) -> list[str]:
             with os.scandir(long_path(root + rel_dir)) as it:
                 for e in it:
                     try:
+                        if _link_kind(e) is not None:
+                            continue
                         if not e.is_dir(follow_symlinks=False):
                             continue
                     except OSError:
                         if not _volume_alive(volume_root):
                             raise DiskLost("B")
                         continue
-                    key = e.name.casefold()
-                    if key in EXCLUDED_DIRS or (at_root and key in EXCLUDED_ROOT_DIRS):
+                    key = _path_key(e.name)
+                    if key in _EXCLUDED_DIRS_KEY or (at_root and key in _EXCLUDED_ROOT_DIRS_KEY):
                         continue
                     sub = rel_dir + "\\" + e.name if rel_dir else e.name
                     out.append(sub)
@@ -471,7 +543,7 @@ def _walk_dirs(root: str, volume_root: str, ctl: Control) -> list[str]:
 def _prune_empty(dst: str, src: str, volume_root: str, ctl: Control) -> None:
     """Borra las carpetas de dst que quedaron vacías y no existen en src (ni la raíz ni la papelera)."""
     for rel in sorted(_walk_dirs(dst, volume_root, ctl),
-                      key=lambda r: (r.count("\\"), r.casefold()), reverse=True):
+                      key=lambda r: (r.count("\\"), _path_key(r)), reverse=True):
         ctl.wait()
         if ctl.stop:
             return
@@ -487,15 +559,28 @@ def _prune_empty(dst: str, src: str, volume_root: str, ctl: Control) -> None:
             continue  # no está vacía o no se puede borrar: se deja como está
 
 
-def _copy_file(src_abs: str, dst_abs: str, ctl: Control, progress: _Progress | None,
-               rel: str, size: int) -> None:
-    """Copia un fichero por bloques con parcial y renombrado final; deja el origen intacto."""
-    partial = dst_abs + PARTIAL_SUFFIX
+def _discard_partial(path: str) -> None:
+    try:
+        _make_writable(path)
+        os.remove(long_path(path))
+    except FileNotFoundError:
+        return
+
+
+def _partial_path(dst_abs: str) -> str:
+    """Parcial en la misma carpeta del destino y con nombre corto (siempre cabe)."""
+    return os.path.join(os.path.dirname(dst_abs), PARTIAL_SUFFIX)
+
+
+def _write_partial(src_abs: str, dst_abs: str, ctl: Control, progress: _Progress | None,
+                   rel: str, size: int) -> str:
+    """Copia src al parcial de la carpeta de dst; devuelve la ruta del parcial completo."""
+    partial = _partial_path(dst_abs)
     written = 0
     try:
-        if os.path.exists(long_path(dst_abs)):
-            raise OSError(f"ya existe {rel} en la copia; no se sobrescribe sin retirarlo antes")
         os.makedirs(long_path(os.path.dirname(dst_abs)), exist_ok=True)
+        if os.path.exists(long_path(partial)):
+            _make_writable(partial)
         with open(long_path(src_abs), "rb") as fi, open(long_path(partial), "wb") as fo:
             while True:
                 ctl.wait()
@@ -513,12 +598,22 @@ def _copy_file(src_abs: str, dst_abs: str, ctl: Control, progress: _Progress | N
         if written != size:
             raise OSError(f"tamaño copiado distinto del original: {written} != {size}")
         shutil.copystat(long_path(src_abs), long_path(partial))
-        os.replace(long_path(partial), long_path(dst_abs))
+        return partial
     except (_Stopped, OSError):
-        try:
-            os.remove(long_path(partial))
-        except FileNotFoundError:
-            pass  # el parcial no llegó a crearse
+        _discard_partial(partial)
+        raise
+
+
+def _copy_file(src_abs: str, dst_abs: str, ctl: Control, progress: _Progress | None,
+               rel: str, size: int) -> None:
+    """Copia un fichero por bloques con parcial y renombrado final; deja el origen intacto."""
+    if os.path.exists(long_path(dst_abs)):
+        raise OSError(f"ya existe {rel} en la copia; no se sobrescribe sin retirarlo antes")
+    partial = _write_partial(src_abs, dst_abs, ctl, progress, rel, size)
+    try:
+        os.replace(long_path(partial), long_path(dst_abs))
+    except OSError:
+        _discard_partial(partial)
         raise
 
 
@@ -535,6 +630,39 @@ def _copy_entry(entry: Entry, src: str, dst: str, ctl: Control, progress: _Progr
         result.failed.append((entry.rel, str(ex)))
         return False
     return True
+
+
+def _replace_entry(entry: Entry, src: str, dst: str, trash: str, roots: Roots, ctl: Control,
+                   result: ApplyResult | VerifyResult, progress: _Progress | None = None) -> str:
+    """Reparación segura: copia al parcial, retira el viejo y renombra. Devuelve ok/stopped/failed."""
+    src_abs = src + entry.rel
+    dst_abs = dst + entry.rel
+    try:
+        partial = _write_partial(src_abs, dst_abs, ctl, progress, entry.rel, entry.size)
+    except _Stopped:
+        result.stopped = True
+        return "stopped"
+    except OSError as ex:
+        _lost(roots)
+        result.failed.append((entry.rel, str(ex)))
+        return "failed"
+    if ctl.stop:
+        _discard_partial(partial)
+        result.stopped = True
+        return "stopped"
+    err = _move_to_trash(entry, dst, trash, roots)
+    if err is not None:
+        _discard_partial(partial)
+        result.failed.append((entry.rel, err))
+        return "failed"
+    try:
+        os.replace(long_path(partial), long_path(dst_abs))
+    except OSError as ex:
+        _lost(roots)
+        _discard_partial(partial)
+        result.failed.append((entry.rel, str(ex)))
+        return "failed"
+    return "ok"
 
 
 def apply(plan: Plan, src: str, dst: str, trash: str, emit: Callable[[dict], None],
@@ -555,21 +683,17 @@ def apply(plan: Plan, src: str, dst: str, trash: str, emit: Callable[[dict], Non
     result = ApplyResult(0, 0, 0, [], False)
     _prevent_sleep(True)
     try:
-        _make_dirs(dst, plan.dirs_missing, emit, roots, ctl)
-        moved, failed = _retire(sorted(plan.changed + plan.extra, key=_by_rel), dst, trash, roots, ctl)
+        result.failed.extend(_make_dirs(dst, plan.dirs_missing, emit, roots, ctl))
+        moved, failed = _retire(sorted(plan.extra, key=_by_rel), dst, trash, roots, ctl)
         result.retired = moved
         result.failed.extend(failed)
         _prune_empty(dst, src, roots.dst_volume, ctl)
         if ctl.stop:
             result.stopped = True
             return result
-        # Un changed que no se pudo retirar no se copia: pisaría la versión vieja de B.
-        stuck = {rel.casefold() for rel, _msg in failed}
-        order = (sorted(plan.missing, key=_by_rel)
-                 + sorted((e for e in plan.changed if e.rel.casefold() not in stuck), key=_by_rel))
         emit({"ev": "phase", "phase": 3, "label": "copiando", "total": needed})
         progress = _Progress(emit, needed)
-        for e in order:
+        for e in sorted(plan.missing, key=_by_rel):
             ctl.wait()
             if ctl.stop:
                 result.stopped = True
@@ -580,6 +704,20 @@ def apply(plan: Plan, src: str, dst: str, trash: str, emit: Callable[[dict], Non
                 continue
             result.copied += 1
             result.copied_bytes += e.size
+        if not result.stopped:
+            for e in sorted(plan.changed, key=_by_rel):
+                ctl.wait()
+                if ctl.stop:
+                    result.stopped = True
+                    break
+                status = _replace_entry(e, src, dst, trash, roots, ctl, result, progress)
+                if status == "ok":
+                    result.copied += 1
+                    result.copied_bytes += e.size
+                    result.retired += 1
+                elif status == "stopped":
+                    result.stopped = True
+                    break
     finally:
         _prevent_sleep(False)
     return result
@@ -610,21 +748,15 @@ def verify(src: str, dst: str, trash: str, emit: Callable[[dict], None], ctl: Co
     if roots is None:
         roots = Roots(src[:3], dst[:3])
     _require_disks(src, dst)
-    src_files, _src_dirs, src_bad, dst_files, _dst_dirs, dst_bad = _scan_both(src, dst, emit, ctl, roots)
+    src_files, src_dirs, src_bad, dst_files, dst_dirs, dst_bad = _scan_both(src, dst, emit, ctl, roots)
     if ctl.stop:
         return VerifyResult(0, 0, [], [], True)
-    src_hidden = {u[2:].casefold() for u in src_bad}
-    dst_hidden = {u[2:].casefold() for u in dst_bad}
-    same = [se for key, se in src_files.items()
-            if key in dst_files
-            and not _under(se.rel, dst_hidden)
-            and not _under(se.rel, src_hidden)
-            and dst_files[key].size == se.size
-            and abs(dst_files[key].mtime - se.mtime) <= MTIME_TOLERANCE]
-    same.sort(key=_by_rel)
+    missing, changed, extra, _dirs_missing, same = _diff_scans(
+        src_files, src_dirs, src_bad, dst_files, dst_dirs, dst_bad)
     total = sum(e.size for e in same)
     progress = _Progress(emit, total)
-    result = VerifyResult(0, 0, [], [], False)
+    result = VerifyResult(0, 0, [], [], False, missing=len(missing), changed=len(changed),
+                          extra=len(extra), unreadable=list(src_bad + dst_bad))
     _prevent_sleep(True)
     try:
         for e in same:
@@ -646,65 +778,76 @@ def verify(src: str, dst: str, trash: str, emit: Callable[[dict], None], ctl: Co
             result.checked_bytes += e.size
             if h_src == h_dst:
                 continue
-            _moved, failed = _retire([e], dst, trash, roots, ctl)
-            if failed:
-                result.failed.extend(failed)
-                continue
-            if ctl.stop:
+            status = _replace_entry(e, src, dst, trash, roots, ctl, result)
+            if status == "ok":
+                result.repaired.append(e.rel)
+            elif status == "stopped":
                 result.stopped = True
                 break
-            if not _copy_entry(e, src, dst, ctl, None, roots, result):
-                if result.stopped:
-                    break
-                continue
-            result.repaired.append(e.rel)
     finally:
         _prevent_sleep(False)
     return result
 
 
+def _volume_of(path: str) -> str:
+    drive, _ = os.path.splitdrive(os.path.abspath(path))
+    return drive + "\\" if drive else os.path.sep
+
+
 def empty_dir(path: str) -> int:
     """Borra el contenido de una carpeta (la papelera) y devuelve los bytes liberados; 0 si no existe."""
     path = _with_slash(path)
+    volume = _volume_of(path)
     base = long_path(path)
     if not os.path.isdir(base):
+        if not _volume_alive(volume):
+            raise DiskLost("B")
         return 0
     freed = 0
-    for root, dirs, names in os.walk(base):
-        dirs[:] = [d for d in dirs if not _is_link(os.path.join(root, d))]
-        for name in names:
-            freed += os.stat(os.path.join(root, name), follow_symlinks=False).st_size
-    for name in os.listdir(base):
-        _remove_tree(os.path.join(base, name))
+    try:
+        for root, dirs, names in os.walk(base):
+            dirs[:] = [d for d in dirs if not _is_link(os.path.join(root, d))]
+            for name in names:
+                freed += os.stat(os.path.join(root, name), follow_symlinks=False).st_size
+        for name in os.listdir(base):
+            _remove_tree(os.path.join(base, name))
+    except OSError as ex:
+        if not _volume_alive(volume):
+            raise DiskLost("B") from ex
+        raise
     return freed
 
 
 def _first_names(abs_dir: str, volume_root: str) -> set[str]:
-    """Nombres (casefold) del primer nivel, sin excluidos."""
+    """Nombres (equivalencia de Windows) del primer nivel, sin excluidos ni enlaces."""
     names: set[str] = set()
     at_root = _is_volume_root(abs_dir, volume_root)
     with os.scandir(long_path(abs_dir)) as it:
         for e in it:
-            key = e.name.casefold()
+            key = _path_key(e.name)
+            if _link_kind(e) is not None:
+                continue
             if e.is_dir(follow_symlinks=False):
-                if key in EXCLUDED_DIRS or (at_root and key in EXCLUDED_ROOT_DIRS):
+                if key in _EXCLUDED_DIRS_KEY or (at_root and key in _EXCLUDED_ROOT_DIRS_KEY):
                     continue
             else:
-                if key.endswith(PARTIAL_SUFFIX) or (at_root and key in EXCLUDED_ROOT_FILES):
+                if key.endswith(_PARTIAL_KEY) or (at_root and key in _EXCLUDED_ROOT_FILES_KEY):
                     continue
             names.add(key)
     return names
 
 
 def _first_dirs(path: str) -> list[str]:
-    """Carpetas de primer nivel, sin las excluidas de la raíz del volumen."""
+    """Carpetas de primer nivel, sin las excluidas de la raíz del volumen ni enlaces."""
     out: list[str] = []
     with os.scandir(long_path(path)) as it:
         for e in it:
+            if _link_kind(e) is not None:
+                continue
             if not e.is_dir(follow_symlinks=False):
                 continue
-            key = e.name.casefold()
-            if key in EXCLUDED_DIRS or key in EXCLUDED_ROOT_DIRS:
+            key = _path_key(e.name)
+            if key in _EXCLUDED_DIRS_KEY or key in _EXCLUDED_ROOT_DIRS_KEY:
                 continue
             out.append(e.name)
     return out
@@ -715,7 +858,7 @@ def first_level_match(src: str, dst_volume: str) -> list[tuple[str, int, int]]:
     src = _with_slash(src)
     dst_volume = _with_slash(dst_volume)
     if not os.path.isdir(long_path(src)):
-        raise FileNotFoundError(f"No se encuentra el disco A en {src}. ¿Está conectado?")
+        raise FileNotFoundError(f"No se encuentra el disco A en {src}. Comprueba que está conectado.")
     names = _first_names(src, src[:3])
     total = len(names)
     # La raíz de B no se protege: si el disco se fue, el error tiene que subir.

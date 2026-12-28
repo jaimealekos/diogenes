@@ -354,6 +354,7 @@ class TestJobManagerAdd(unittest.TestCase):
     def setUp(self):
         self.mgr = JobManager(SimpleNamespace(settings={"max_parallel": 1}, letter=lambda did: None))
         self.mgr._schedule = lambda: None
+        self.mgr._needs_components = lambda kind: False   # no depende de los modelos descargados
 
     def test_disco_entero_no_se_une_a_un_parcial(self):
         parcial = self.mgr.add("whisper", 1, "Disco", files=[7])

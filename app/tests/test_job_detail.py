@@ -72,7 +72,7 @@ class OnLineTest(unittest.TestCase):
 
 
 class LinesTest(unittest.TestCase):
-    """`job_detail_lines`: solo líneas con dato, en castellano y con las cifras de cada tipo."""
+    """`job_detail_lines`: solo filas con dato, con rótulo, en castellano y con las cifras de cada tipo."""
 
     def job(self, **kw) -> Job:
         base = dict(state="activo", started=NOW - 300)
@@ -84,33 +84,35 @@ class LinesTest(unittest.TestCase):
                      mbps=12.5, eta=90, message="hola", cur_done=30, cur_total=120)
         self.assertEqual(job_detail_lines(j, NOW), [
             "transcribiendo audio (Whisper)",
-            "fichero en curso: entrevistas\\a.mp4 · 25 %",
-            "llevamos 3 de 10",
-            "×12,5 tiempo real",
-            "faltan 1 min 30 s",
-            "en marcha desde hace 5 min 00 s",
-            "hola",
+            "fichero: a.mp4 · 25 %",
+            "carpeta: entrevistas",
+            "avance: 3 de 10 · 30 %",
+            "ritmo: ×12,5 tiempo real",
+            "faltan: 1 min 30 s",
+            "en marcha: 5 min 00 s",
+            "aviso: hola",
         ])
 
     def test_terminado_no_muestra_fichero_en_curso(self):
         j = self.job(state="hecho", current="a.mp4", cur_done=1, cur_total=1)
-        self.assertFalse(any(x.startswith("fichero en curso") for x in job_detail_lines(j, NOW)))
+        self.assertFalse(any(x.startswith("fichero") for x in job_detail_lines(j, NOW)))
 
     def test_sin_nada_no_hay_lineas(self):
         self.assertEqual(job_detail_lines(self.job(started=0), NOW), [])
 
     def test_con_cur_frac_sin_mas_datos(self):
         j = self.job(current="a.mp4", cur_done=1, cur_total=4, started=0)
-        self.assertEqual(job_detail_lines(j, NOW), ["fichero en curso: a.mp4 · 25 %"])
+        self.assertEqual(job_detail_lines(j, NOW), ["fichero: a.mp4 · 25 %"])
 
     def test_mirror_cifras_en_bytes(self):
         j = self.job(kind="mirror-copy", label="copiando", current="sub\\x.bin", done=1_500_000,
                      total=3_000_000, mbps=2.0, cur_done=500_000, cur_total=3_000_000)
         lines = job_detail_lines(j, NOW)
-        self.assertIn("llevamos 1,5 MB de 3,0 MB", lines)
-        self.assertIn("2,0 MB/s", lines)
-        self.assertIn("fichero en curso: sub\\x.bin · 16 %", lines)
-        self.assertIn("en marcha desde hace 5 min 00 s", lines)
+        self.assertIn("avance: 1,5 MB de 3,0 MB · 50 %", lines)
+        self.assertIn("ritmo: 2,0 MB/s", lines)
+        self.assertIn("fichero: x.bin · 16 %", lines)
+        self.assertIn("carpeta: sub", lines)
+        self.assertIn("en marcha: 5 min 00 s", lines)
 
     def test_nombre_en_curso_y_recorte(self):
         self.assertEqual(current_name("sub\\carpeta\\a.mov"), "a.mov")

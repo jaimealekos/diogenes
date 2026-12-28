@@ -32,15 +32,38 @@ def _run(args: list[str], timeout: float = 120) -> subprocess.CompletedProcess:
 
 
 # ----------------------------------------------------------------------------- ffprobe
-def ffprobe(path: str) -> dict | None:
+_TOOL_OPTION_ERRORS = ("unrecognized option", "unknown option", "option not found", "invalid option",
+                       "not recognized")
+
+
+def _probe(path: str) -> tuple[dict | None, str | None]:
+    """Devuelve (datos, problema de la herramienta). `problema` es None si falló el fichero."""
+    if not os.path.isfile(str(paths.FFPROBE)):
+        return None, ("falta ffprobe (bin/ffprobe.exe): no se pueden leer vídeos ni audios; "
+                      "instálalo o vuelve a ejecutar la instalación de componentes")
     try:
         r = _run([str(paths.FFPROBE), "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
                   path], timeout=90)
-        if r.returncode != 0:
-            return None
-        return json.loads(r.stdout.decode("utf-8", "replace") or "{}")
-    except Exception:
-        return None
+    except subprocess.TimeoutExpired:
+        return None, None
+    except OSError as ex:
+        return None, (f"no se pudo ejecutar ffprobe ({ex}): instálalo o vuelve a ejecutar la instalación "
+                      "de componentes")
+    if r.returncode != 0:
+        err = (r.stderr or b"").decode("utf-8", "replace").lower()
+        if any(key in err for key in _TOOL_OPTION_ERRORS):
+            return None, ("ffprobe parece una versión caducada (no entiende sus opciones); "
+                          "instala la versión actual")
+        return None, None
+    try:
+        return json.loads(r.stdout.decode("utf-8", "replace") or "{}"), None
+    except ValueError:
+        return None, None
+
+
+def ffprobe(path: str) -> dict | None:
+    data, problem = _probe(path)
+    return None if problem else data
 
 
 def _ratio(s: str | None) -> float | None:
@@ -165,6 +188,13 @@ def _sony_sidecar(path: str) -> dict:
 
 
 # ----------------------------------------------------------------------------- fechas
+def _from_ts(ts: float) -> datetime:
+    try:
+        return datetime.fromtimestamp(ts)
+    except (OSError, OverflowError, ValueError):
+        return datetime(1970, 1, 1) + timedelta(seconds=ts)
+
+
 def resolve_date(meta_dt: datetime | None, meta_is_utc_ambiguous: bool, mtime: float, folder_date: str | None,
                  duration: float | None, src: str) -> tuple[str, str]:
     """Decide la fecha real de rodaje.
@@ -181,7 +211,7 @@ def resolve_date(meta_dt: datetime | None, meta_is_utc_ambiguous: bool, mtime: f
         elif meta_is_utc_ambiguous:
             naive = meta_dt.replace(tzinfo=None)
             as_utc_local = naive.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
-            mt = datetime.fromtimestamp(mtime)
+            mt = _from_ts(mtime)
             # la cámara cierra el fichero al terminar: mtime ≈ inicio + duración
             d = timedelta(seconds=duration or 0)
             e_utc = abs((as_utc_local + d - mt).total_seconds())
@@ -193,7 +223,7 @@ def resolve_date(meta_dt: datetime | None, meta_is_utc_ambiguous: bool, mtime: f
         else:
             local = meta_dt
     if local is None:
-        local = datetime.fromtimestamp(mtime)
+        local = _from_ts(mtime)
         src = "mtime"
     # la fecha de la carpeta manda si la cámara tenía el reloj mal
     if folder_date:
@@ -210,7 +240,9 @@ def resolve_date(meta_dt: datetime | None, meta_is_utc_ambiguous: bool, mtime: f
 # ----------------------------------------------------------------------------- análisis
 def analyze_av(path: str, mtime: float, folder_date: str | None, kind: str) -> dict:
     info: dict = {"probe": 2}
-    pr = ffprobe(path)
+    pr, problem = _probe(path)
+    if problem:
+        return {"probe": 0, "_only_probe": True, "warn": problem}
     if not pr:
         info["shoot_date"], info["shoot_src"] = resolve_date(None, False, mtime, folder_date, None, "mtime")
         return info
@@ -329,6 +361,7 @@ def analyze_photo(path: str, mtime: float, folder_date: str | None, kind: str) -
     cam = None
     extra: dict = {}
     img = None
+    orient = 1
     try:
         if kind == "raw":
             try:
@@ -350,22 +383,31 @@ def analyze_photo(path: str, mtime: float, folder_date: str | None, kind: str) -
             try:
                 with Image.open(path) as tif:
                     ex = tif.getexif()
+                    orient = _exif_orientation(ex)
                     cam, meta_dt = _exif_cam_date(ex)
             except Exception:
                 pass
             if img is not None and meta_dt is None:
-                cam2, dt2 = _exif_cam_date(img.getexif())
+                ex2 = img.getexif()
+                cam2, dt2 = _exif_cam_date(ex2)
+                o2 = _exif_orientation(ex2)
+                if o2 != 1:
+                    orient = o2
                 cam = cam or cam2
                 meta_dt = dt2
         else:
             img = Image.open(path)
             info["width"], info["height"] = img.size
             try:
-                cam, meta_dt = _exif_cam_date(img.getexif())
+                ex = img.getexif()
+                orient = _exif_orientation(ex)
+                cam, meta_dt = _exif_cam_date(ex)
             except Exception:
                 pass
             if img.format == "JPEG":
                 img.draft("RGB", (THUMB_W * 2, THUMB_W * 2))
+        if orient in (5, 6, 7, 8) and info.get("width") and info.get("height"):
+            info["width"], info["height"] = info["height"], info["width"]
         if img is not None:
             try:
                 img = ImageOps.exif_transpose(img)
@@ -376,11 +418,18 @@ def analyze_photo(path: str, mtime: float, folder_date: str | None, kind: str) -
             thumbs.append(to_webp(img))
         info["probe"] = 1
     except Exception:
-        info["probe"] = 2
+        return {"probe": 2, "_only_probe": True}, []
     info["camera"] = camera_name(cam)
     info["shoot_date"], info["shoot_src"] = resolve_date(meta_dt, False, mtime, folder_date, None, "exif")
     info["extra"] = json.dumps(extra, ensure_ascii=False) if extra else None
     return info, thumbs
+
+
+def _exif_orientation(ex) -> int:
+    try:
+        return int(ex.get(0x0112) or 1)
+    except Exception:
+        return 1
 
 
 def _exif_cam_date(ex) -> tuple[str | None, datetime | None]:
@@ -570,6 +619,8 @@ def analyze_file(abs_path: str, kind: str, mtime: float, folder_date: str | None
     if kind in ("photo", "raw"):
         return analyze_photo(abs_path, mtime, folder_date, kind)
     info = analyze_av(abs_path, mtime, folder_date, kind)
+    if info.get("probe") == 0:
+        return info, []
     thumbs: list[bytes] = []
     with tempfile.TemporaryDirectory(dir=str(paths.TMP)) as td:
         if kind == "video":

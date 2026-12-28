@@ -1,68 +1,113 @@
-"""Skin única del programa («libro»). Una skin es una carpeta en /skins con:
-   skin.json  -> colores, fuentes, ASCII art, frases, mensajes
-   style.qss  -> hoja de estilo Qt con {{tokens}}
-   icons/*.svg -> iconos (stroke="currentColor", se colorean al cargar)
-La interfaz pide colores/iconos/textos a la skin activa; nunca los escribe a fuego.
+"""Aspecto del programa, según el manual de estilo disegno. Vive en /skins/libro:
+   tokens.json   -> colores (noche y día), tamaños y medidas; copia sin editar del manual
+   skin.json     -> mensajes y láminas del guion
+   style.qss     -> hoja de estilo Qt con {{variables}}
+   fonts/*.ttf   -> Geist y Geist Mono
+   icons/*.svg   -> iconos (stroke="currentColor", se colorean al cargar)
+   logo/         -> logotipo: retrato, versión media, sus escenas e icono del programa
+   controls/*.svg -> marcas de casilla y flechas que usa la hoja de estilo
+La interfaz pide cada color por su papel («text», «accent-text»…); nunca lo escribe a fuego.
 """
 from __future__ import annotations
 
 import json
-import random
+import re
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from .. import paths
 
+MODES = ("system", "night", "day")
+UNKNOWN_COLOR = "#ff00ff"
+WEIGHTS = {"regular": QFont.Weight.Normal, "medium": QFont.Weight.Medium, "bold": QFont.Weight.Bold}
+# Parte de acento en la mezcla con blanco (color-accent-hover y color-accent-pressed del manual).
+ACCENT_HOVER_SHARE = 0.82
+ACCENT_PRESSED_SHARE = 0.64
+TEXT_SELECTION_ALPHA = 0.40
+# Mapa de calor de jornadas: parte de acento sobre superficie 2, de menos a más material.
+HEAT_SHARES = (0.0, 0.25, 0.5, 0.75, 1.0)
 
-APP_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+def parse_color(value: str) -> QColor:
+    """Color de una variable del manual: «#rrggbb» o «rgba(r, g, b, a)» con a entre 0 y 1."""
+    m = re.fullmatch(r"rgba\((\d+), (\d+), (\d+), ([\d.]+)\)", value)
+    if not m:
+        return QColor(value)
+    c = QColor(int(m[1]), int(m[2]), int(m[3]))
+    c.setAlphaF(float(m[4]))
+    return c
+
+
+def mix(a: QColor, b: QColor, share: float) -> QColor:
+    """Mezcla opaca con la parte `share` de `a` y el resto de `b`."""
+    return QColor(*(round(x * share + y * (1 - share))
+                    for x, y in zip(a.getRgb()[:3], b.getRgb()[:3])))
+
+
+def _qss(c: QColor) -> str:
+    return c.name() if c.alpha() == 255 else f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()})"
 
 
 class Skin:
-    def __init__(self):
+    def __init__(self, mode: str = "day"):
+        self.mode = mode
         self.dir = paths.SKINS / "libro"
         self.data = json.loads((self.dir / "skin.json").read_text(encoding="utf-8"))
-        self.colors: dict[str, str] = self.data["colors"]
-        self.ascii: dict = self.data.get("ascii", {})
+        tokens = json.loads((self.dir / "tokens.json").read_text(encoding="utf-8"))
+        self.common: dict[str, str] = tokens["common"]
+        self.colors = self._load_colors(tokens["modes"][mode])
         self.messages: dict[str, str] = self.data.get("messages", {})
-        self._font_family = self._pick_font(self.data["fonts"]["mono"])
-        self._prompt_family = self._pick_font(self.data["fonts"].get("prompt", self.data["fonts"]["mono"]))
-        self.font_size = self.data["fonts"].get("size", 10)
+        _load_fonts(self.dir / "fonts")
         self.plates: dict = {k: v for k, v in self.data.get("plates", {}).items() if not k.startswith("_")}
         mov = self.dir / "movimiento.json"
         self.motion: dict = json.loads(mov.read_text(encoding="utf-8")) if mov.exists() else {}
 
     @staticmethod
-    def _pick_font(cands: list[str]) -> str:
-        fams = set(QFontDatabase.families())
-        for c in cands:
-            if c in fams:
-                return c
-        return QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+    def _load_colors(values: dict[str, str]) -> dict[str, QColor]:
+        """Papeles sin el prefijo «color-», con los que el manual calcula a partir del acento."""
+        out = {k.removeprefix("color-"): parse_color(v) for k, v in values.items()
+               if k.startswith("color-") and "var(" not in v}
+        accent, white = out["accent"], QColor("white")
+        out["accent-hover"] = mix(accent, white, ACCENT_HOVER_SHARE)
+        out["accent-pressed"] = mix(accent, white, ACCENT_PRESSED_SHARE)
+        out["focus"] = out["accent-text"]
+        out["text-selection"] = QColor(accent)
+        out["text-selection"].setAlphaF(TEXT_SELECTION_ALPHA)
+        for i, share in enumerate(HEAT_SHARES):
+            out[f"heat{i}"] = mix(accent, out["surface-2"], share)
+        return out
 
-    # ------------------------------------------------------------------
-    def c(self, key: str) -> QColor:
-        return QColor(self.colors.get(key, "#ff00ff"))
+    # ------------------------------------------------------------------ valores
+    def c(self, role: str) -> QColor:
+        return QColor(self.colors.get(role, UNKNOWN_COLOR))
 
-    def hex(self, key: str) -> str:
-        return self.colors.get(key, "#ff00ff")
+    def hex(self, role: str) -> str:
+        """Color opaco para HTML e iconos: los translúcidos, ya compuestos sobre el fondo."""
+        c = self.c(role)
+        return mix(c, self.c("background"), c.alphaF()).name()
 
-    def font(self, delta: int = 0, bold: bool = False) -> QFont:
-        f = QFont(self._font_family)
-        f.setPointSizeF(self.font_size + delta)
-        f.setBold(bold)
-        f.setStyleHint(QFont.StyleHint.Monospace)
+    def px(self, name: str) -> int:
+        """Medida del manual en píxeles: px("space-3") -> 12."""
+        return int(self.common[name].removesuffix("px"))
+
+    def font(self, level: int = 2, weight: str = "regular") -> QFont:
+        """Geist en uno de los cinco tamaños del manual."""
+        f = QFont(self.family)
+        f.setPixelSize(self.px(f"font-size-{level}"))
+        f.setWeight(WEIGHTS[weight])
         return f
 
     @property
     def family(self) -> str:
-        return self._font_family
+        return "Geist"
 
+    # ------------------------------------------------------------------ láminas
     def plate_path(self, key: str) -> Path | None:
-        """Fichero de la lámina del guion para la clave dada, o None si la skin no la tiene."""
+        """Fichero de la lámina del guion para la clave dada, o None si no existe."""
         v = self.plates.get(key)
         return self.dir / "laminas" / f"{v[0]}.jpg" if v else None
 
@@ -71,26 +116,29 @@ class Skin:
         v = self.plates.get(key)
         return self.motion.get(v[0], []) if v else []
 
+    # ------------------------------------------------------------------ hoja de estilo e iconos
     def stylesheet(self) -> str:
         qss = (self.dir / "style.qss").read_text(encoding="utf-8")
-        tokens = dict(self.colors)
-        tokens["font"] = f'"{self._font_family}"'
-        tokens["font_prompt"] = f'"{self._prompt_family}"'
-        tokens["fontsize"] = str(self.font_size)
-        tokens["fontsize_big"] = str(self.font_size + 1)
-        for k, v in tokens.items():
-            qss = qss.replace("{{" + k + "}}", v)
-        return qss
+        values = dict(self.common)
+        values.update({k: _qss(c) for k, c in self.colors.items()})
+        values["controls"] = (self.dir / "controls").as_posix()
+        values["mode"] = self.mode
+
+        def value(m: re.Match) -> str:
+            if m[1] not in values:
+                raise KeyError(f"style.qss pide la variable «{m[1]}», que no está en tokens.json")
+            return values[m[1]]
+
+        return re.sub(r"\{\{([\w-]+)\}\}", value, qss)
 
     @lru_cache(maxsize=512)
-    def pixmap(self, name: str, color: str | None = None, size: int = 16) -> QPixmap:
-        p = self.dir / "icons" / f"{name}.svg"
-        if not p.exists():
-            p = self.dir / "icons" / "file.svg"
-        svg = p.read_text(encoding="utf-8").replace("currentColor", color or self.hex("fg"))
+    def pixmap(self, name: str, color: str | None = None, size: int = 16, gap: int = 0) -> QPixmap:
+        """Icono coloreado; `gap` añade aire transparente a su derecha."""
+        path = self.dir / "icons" / f"{name}.svg"
+        svg = path.read_text(encoding="utf-8").replace("currentColor", color or self.hex("text"))
         r = QSvgRenderer(QByteArray(svg.encode("utf-8")))
         px = int(size * 2)
-        pm = QPixmap(px, px)
+        pm = QPixmap(px + gap * 2, px)
         pm.fill(Qt.GlobalColor.transparent)
         pa = QPainter(pm)
         pa.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -98,13 +146,20 @@ class Skin:
         pa.end()
         return pm
 
-    def icon(self, name: str, color_key: str = "dim", hover_key: str = "accent", size: int = 16) -> QIcon:
+    def icon(self, name: str, role: str = "text-secondary", active_role: str = "text", size: int = 16,
+             gap: int = 0) -> QIcon:
+        """Icono de un control: `role` en reposo, `active_role` con el puntero encima o marcado."""
         ic = QIcon()
-        ic.addPixmap(self.pixmap(name, self.hex(color_key), size), QIcon.Mode.Normal, QIcon.State.Off)
-        ic.addPixmap(self.pixmap(name, self.hex(hover_key), size), QIcon.Mode.Active, QIcon.State.Off)
-        ic.addPixmap(self.pixmap(name, self.hex(hover_key), size), QIcon.Mode.Normal, QIcon.State.On)
-        ic.addPixmap(self.pixmap(name, self.hex("dd"), size), QIcon.Mode.Disabled, QIcon.State.Off)
+        ic.addPixmap(self.pixmap(name, self.hex(role), size, gap), QIcon.Mode.Normal, QIcon.State.Off)
+        ic.addPixmap(self.pixmap(name, self.hex(active_role), size, gap), QIcon.Mode.Active, QIcon.State.Off)
+        ic.addPixmap(self.pixmap(name, self.hex(active_role), size, gap), QIcon.Mode.Normal, QIcon.State.On)
+        ic.addPixmap(self.pixmap(name, self.hex("text-tertiary"), size, gap), QIcon.Mode.Disabled, QIcon.State.Off)
         return ic
+
+    def title_svg(self, role: str = "text") -> QSvgRenderer:
+        """Letrero «Diogenes» en Helvetica Neue Bold, en trazos (tools/export_title.py de disegno)."""
+        svg = (self.dir / "titulo.svg").read_text(encoding="utf-8").replace("currentColor", self.hex(role))
+        return QSvgRenderer(QByteArray(svg.encode("utf-8")))
 
     def msg(self, key: str, **ctx) -> str:
         t = self.messages.get(key, key)
@@ -114,29 +169,30 @@ class Skin:
             return t
 
     def app_icon(self) -> QIcon:
-        """Icono del programa: icons/app.svg de la skin con sus propios colores; si la skin no lo
-        trae, el tonel teñido con el acento."""
-        ic = QIcon()
-        svg = self.dir / "icons" / "app.svg"
-        renderer = QSvgRenderer(str(svg)) if svg.exists() else None
-        for s in APP_ICON_SIZES:
-            pm = QPixmap(s, s)
-            if renderer is not None:
-                pm.fill(Qt.GlobalColor.transparent)
-                pa = QPainter(pm)
-                renderer.render(pa, QRectF(0, 0, s, s))
-            else:
-                pm.fill(QColor(self.hex("bg")))
-                pa = QPainter(pm)
-                inner = self.pixmap("barrel", self.hex("accent"), max(12, int(s * 0.8)))
-                off = (s - int(s * 0.8)) // 2
-                pa.drawPixmap(off, off, int(s * 0.8), int(s * 0.8), inner)
-            pa.end()
-            ic.addPixmap(pm)
-        return ic
+        """Icono del programa, el mismo del ejecutable (tools/icono.py)."""
+        return QIcon(str(self.dir / "logo" / "diogenes.ico"))
 
 
 _current: Skin | None = None
+_fonts_loaded = False
+
+
+def _load_fonts(folder: Path) -> None:
+    global _fonts_loaded
+    if _fonts_loaded:
+        return
+    for path in sorted(folder.glob("*.ttf")):
+        if QFontDatabase.addApplicationFont(str(path)) < 0:
+            raise RuntimeError(f"No se puede cargar la fuente {path}. Vuelve a copiar la carpeta skins.")
+    _fonts_loaded = True
+
+
+def resolve_mode(preference: str) -> str:
+    """«night» o «day»: la preferencia, o el modo de Windows si es «system»."""
+    if preference in ("night", "day"):
+        return preference
+    dark = QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    return "night" if dark else "day"
 
 
 def current() -> Skin:
@@ -146,8 +202,8 @@ def current() -> Skin:
     return _current
 
 
-def load(name: str = "libro") -> Skin:
-    """Carga la skin «libro»; el nombre se acepta por compatibilidad y no elige nada."""
+def load(mode: str = "day") -> Skin:
+    """Activa el aspecto en el modo dado («night» o «day»)."""
     global _current
-    _current = Skin()
+    _current = Skin(mode)
     return _current

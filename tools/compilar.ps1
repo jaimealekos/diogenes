@@ -4,7 +4,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $csc -nologo -target:winexe -out:Diogenes.exe -win32icon:launcher\diogenes.ico `
+& $csc -nologo -target:winexe -out:Diogenes.exe -win32icon:skins\libro\logo\diogenes.ico `
     -r:System.Windows.Forms.dll -r:System.Drawing.dll `
     -r:System.IO.Compression.dll -r:System.IO.Compression.FileSystem.dll `
     launcher\Launcher.cs

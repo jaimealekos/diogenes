@@ -7,12 +7,15 @@ impide crear procesos hijos (ffmpeg/ffprobe) y el trabajo se congela.
   python -m diogenes worker whisper --disk 3 --root G:
   python -m diogenes worker visual --disk 3
   python -m diogenes worker visual-server
-  python -m diogenes worker componentes
+  python -m diogenes worker passages
+  python -m diogenes worker componentes --feature phrases
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 import threading
 import traceback
@@ -38,9 +41,28 @@ def control_path(pid: int):
     return d / f"ctl_{pid}.cmd"
 
 
-def _control_poller(ctl: Control, watch_parent: bool) -> None:
+def _delete_files_file(path: str) -> None:
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as ex:
+        emit({"ev": "log", "msg": f"No se pudo borrar el fichero temporal {path} ({ex}); bórralo a mano."})
+
+
+def _read_ids(files_arg: str, files_file: str) -> list[int]:
+    text = files_arg
+    if files_file:
+        with open(files_file, encoding="utf-8") as fh:
+            more = fh.read()
+        text = (text + "," if text else "") + more
+    return [int(x) for x in re.split(r"[\s,]+", text.strip()) if x]
+
+
+def _control_poller(ctl: Control, watch_parent: bool, allow_pause: bool = True) -> None:
     """Lee las órdenes del fichero de control y se para si la interfaz que lo lanzó ya no existe."""
-    import os
     import time
     from ..core.locks import _alive
     path = control_path(os.getpid())
@@ -55,8 +77,9 @@ def _control_poller(ctl: Control, watch_parent: bool) -> None:
                 path.unlink()
                 for cmd in cmds:
                     if cmd == "pause":
-                        ctl.run.clear()
-                        emit({"ev": "paused"})
+                        if allow_pause:
+                            ctl.run.clear()
+                            emit({"ev": "paused"})
                     elif cmd == "resume":
                         ctl.run.set()
                         emit({"ev": "resumed"})
@@ -83,10 +106,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--threads", type=int, default=3)
     ap.add_argument("--structure-only", action="store_true")
     ap.add_argument("--files", default="")
+    ap.add_argument("--files-file", default="")
+    ap.add_argument("--feature", default="all")
     ap.add_argument("--detached", action="store_true", help="no escuchar órdenes por stdin")
     a = ap.parse_args(argv)
+    files_file = a.files_file or ""
     # todo es local, salvo descargar componentes: ese trabajo sí necesita internet
-    import os
     if a.job != "componentes":
         for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
             os.environ[k] = "1"
@@ -105,7 +130,8 @@ def main(argv: list[str]) -> int:
     except Exception:
         pass
     if a.job != "visual-server":
-        threading.Thread(target=_control_poller, args=(ctl, not a.detached), daemon=True).start()
+        threading.Thread(target=_control_poller,
+                         args=(ctl, not a.detached, a.job != "componentes"), daemon=True).start()
     if a.job.startswith("mirror-"):
         missing = []
         if a.job != "mirror-empty-trash" and a.disk is None:
@@ -114,11 +140,15 @@ def main(argv: list[str]) -> int:
             missing.append("--backup")
         if missing:
             emit({"ev": "error", "msg": f"faltan argumentos para {a.job}: {', '.join(missing)}"})
+            _delete_files_file(files_file)
             return 2
     locks = []
     if a.job in ("scan", "analyze", "whisper", "visual") and a.disk:
         from ..core.locks import DiskLock
         locks.append(DiskLock(a.disk, "gpu" if a.job in ("whisper", "visual") else "disk"))
+    elif a.job == "passages":
+        from ..core.locks import DiskLock
+        locks.append(DiskLock(0, "gpu"))
     elif a.job.startswith("mirror-"):
         from ..core.locks import DiskLock
         if a.job != "mirror-empty-trash":
@@ -129,6 +159,7 @@ def main(argv: list[str]) -> int:
             emit({"ev": "error", "msg": "Ese disco ya se está procesando en otro proceso de Diogenes."})
             for held in locks:
                 held.release()
+            _delete_files_file(files_file)
             return 3
     try:
         if a.job == "scan":
@@ -147,16 +178,29 @@ def main(argv: list[str]) -> int:
             return mirror_job.run(a.job.removeprefix("mirror-"), a.backup, a.root or "", emit, ctl)
         elif a.job == "whisper":
             from ..core.ai import whisper_disk
-            whisper_disk(a.disk, a.root, emit, ctl, [int(x) for x in a.files.split(",") if x])
+            whisper_disk(a.disk, a.root, emit, ctl, _read_ids(a.files, files_file))
         elif a.job == "visual":
             from ..core.ai import visual_disk
             visual_disk(a.disk, emit, ctl)
         elif a.job == "visual-server":
             from ..core.ai import visual_server
             visual_server(emit)
+        elif a.job == "passages":
+            from ..core import componentes, db, meaning, passages
+            from ..core.settings import Settings
+            catalog = db.catalog()
+            con = passages.open_passages()
+            try:
+                passages.build(catalog, con, emit, ctl)
+                if not ctl.stop and componentes.is_ready("phrases"):
+                    meaning.embed_pending(con, emit, ctl, bool(Settings()["use_gpu"]))
+                emit({"ev": "stopped"} if ctl.stop else {"ev": "done"})
+            finally:
+                con.close()
+                catalog.close()
         elif a.job == "componentes":
             from ..core import componentes
-            componentes.install_missing(emit, ctl)
+            componentes.install_missing(emit, ctl, feature=a.feature)
         else:
             emit({"ev": "error", "msg": f"trabajo desconocido: {a.job}"})
             return 2
@@ -166,4 +210,5 @@ def main(argv: list[str]) -> int:
     finally:
         for lk in locks:
             lk.release()
+        _delete_files_file(files_file)
     return 0

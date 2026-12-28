@@ -11,6 +11,15 @@ import time
 from . import drives
 
 
+def _volume_serial(root: str) -> str | None:
+    """Número de serie del volumen montado en root; None si no se encuentra."""
+    target = os.path.normcase(os.path.abspath(root)).rstrip("\\")
+    for v in drives.list_volumes(with_bus=False):
+        if os.path.normcase(os.path.abspath(v.root)).rstrip("\\") == target:
+            return v.serial
+    return None
+
+
 class DiskRoot:
     def __init__(self, root: str, disk_row, emit, ctl, max_wait: float = 1800):
         self.root = root if root.endswith("\\") else root + "\\"
@@ -25,20 +34,28 @@ class DiskRoot:
         try:
             if not os.path.isdir(self.root):
                 return False
-            if self.uuid:
-                u = drives.read_id_file(self.root)
-                return u is None or u == self.uuid
-            return True
-        except OSError:
+            found = drives.read_id_file(self.root)
+            if self.uuid and found is not None:
+                return found == self.uuid
+            if self.serial:
+                current = _volume_serial(self.root)
+                return (current or "").upper() == str(self.serial).upper()
+            return not self.uuid
+        except OSError as ex:
+            self.emit({"ev": "log", "msg": f"no se pudo comprobar el disco {self.root}: {ex}"})
             return False
 
     def _find(self) -> str | None:
         try:
             for v in drives.list_volumes(with_bus=False):
-                if (self.uuid and v.uuid == self.uuid) or (not self.uuid and self.serial and v.serial == self.serial):
+                if self.uuid and v.uuid:
+                    matches = v.uuid == self.uuid
+                else:
+                    matches = bool(self.serial) and v.serial == self.serial
+                if matches:
                     return v.root
-        except Exception:
-            pass
+        except OSError as ex:
+            self.emit({"ev": "log", "msg": f"no se pudieron listar los discos: {ex}"})
         return None
 
     def wait(self) -> bool:

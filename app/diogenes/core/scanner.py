@@ -10,9 +10,10 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
+from datetime import datetime, timedelta
 from typing import Callable
 
-from . import db, media
+from . import db, excludes, media
 from .reconnect import DiskRoot
 from .util import MEDIA_KINDS, date_from_name, kind_for_ext, norm, now_iso
 
@@ -36,10 +37,16 @@ class Control:
             time.sleep(0.2)
 
 
+def _from_ts(ts: float) -> datetime:
+    try:
+        return datetime.fromtimestamp(ts)
+    except (OSError, OverflowError, ValueError):
+        return datetime(1970, 1, 1) + timedelta(seconds=ts)
+
+
 def _provisional_date(rel_dir: str, name: str, mtime: float) -> tuple[str, str]:
     """Fecha provisional (hasta leer los metadatos): la de la carpeta o la del fichero."""
-    from datetime import datetime
-    t = datetime.fromtimestamp(mtime)
+    t = _from_ts(mtime)
     fd = media.folder_date_for(rel_dir) if rel_dir else None
     if fd:
         d = datetime.strptime(fd, "%Y-%m-%d")
@@ -75,6 +82,27 @@ def scan_disk(disk_id: int, root: str, emit: Callable[[dict], None], ctl: Contro
         emit({"ev": "error", "msg": "Disco no encontrado en el catálogo"})
         return
     gen = (disk["gen"] or 0) + 1
+    try:
+        omitted = excludes.enabled_names(disk["opt_exclude"])
+    except (IndexError, KeyError):
+        omitted = set()
+    root = root if root.endswith("\\") else root + "\\"
+    dr = DiskRoot(root, disk, emit, ctl)
+    if not dr.ok():
+        emit({"ev": "error", "msg": "El disco no está disponible; conéctalo y vuelve a escanear. "
+                                     "No se ha escrito nada en el catálogo."})
+        return
+    try:
+        with os.scandir(root) as it:
+            next(it, None)
+    except OSError as ex:
+        if dr.ok():
+            emit({"ev": "error", "msg": f"No se puede leer la carpeta raíz del disco ({root}): {ex}. "
+                                         "No se ha borrado nada del catálogo."})
+        else:
+            emit({"ev": "error", "msg": "El disco no está disponible; conéctalo y vuelve a escanear. "
+                                         "No se ha escrito nada en el catálogo."})
+        return
     con.execute("UPDATE disks SET scan_state='escaneando' WHERE id=?", (disk_id,))
 
     # ------------------------------------------------------------------ fase 1
@@ -84,23 +112,40 @@ def scan_disk(disk_id: int, root: str, emit: Callable[[dict], None], ctl: Contro
     old_folders = {r["path"]: r["id"] for r in con.execute("SELECT id, path FROM folders WHERE disk_id=?", (disk_id,))}
     seen_files: set[int] = set()
     seen_folders: set[int] = set()
+    unreadable: list[str] = []
     counters = {"files": 0, "dirs": 0, "bytes": 0, "new": 0, "changed": 0}
     last_emit = [0.0]
-    root = root if root.endswith("\\") else root + "\\"
-    dr = DiskRoot(root, disk, emit, ctl)
     incomplete = False
+    root_failed = False
 
-    con.execute("BEGIN IMMEDIATE")
+    tx_open = False
     pending = [0]
+
+    def ensure_tx():
+        nonlocal tx_open
+        if not tx_open:
+            con.execute("BEGIN IMMEDIATE")
+            tx_open = True
+
+    def commit_tx():
+        nonlocal tx_open
+        if tx_open:
+            con.execute("COMMIT")
+            tx_open = False
 
     def commit_maybe(force: bool = False):
         pending[0] += 1
         if force or pending[0] >= 2000:
-            con.execute("COMMIT")
-            con.execute("BEGIN IMMEDIATE")
+            commit_tx()
             pending[0] = 0
 
+    def mark_unreadable(rel: str, ex: OSError):
+        if rel not in unreadable:
+            unreadable.append(rel)
+            emit({"ev": "log", "msg": f"no se ha podido leer «{rel or root}» ({ex}); se conserva en el catálogo"})
+
     def folder_id_for(rel: str, parent_id: int | None, name: str, st) -> int:
+        ensure_tx()
         fid = old_folders.get(rel)
         dh = date_from_name(name) if name else None
         ct = getattr(st, "st_birthtime", None) if st else None
@@ -123,44 +168,81 @@ def scan_disk(disk_id: int, root: str, emit: Callable[[dict], None], ctl: Contro
     while stack:
         if ctl.stop:
             break
-        ctl.wait()
+        if not ctl.run.is_set():
+            commit_tx()
+            ctl.wait()
+        if ctl.stop:
+            break
         rel_dir, dir_id = stack.pop()
         abs_dir = dr.root + rel_dir
         rel_parts_lower = [p.lower() for p in rel_dir.split("\\") if p]
         try:
             entries = list(os.scandir(abs_dir))
-        except PermissionError:
-            continue
-        except OSError:
+        except OSError as ex:
             if not dr.ok():
-                # el USB soltó el disco: esperar y repetir esta carpeta
+                commit_tx()
                 if dr.wait():
                     stack.append((rel_dir, dir_id))
                     continue
                 incomplete = True
                 break
+            if rel_dir == "":
+                root_failed = True
+                emit({"ev": "error", "msg": f"No se puede leer la carpeta raíz del disco ({root}): {ex}. "
+                                             "No se ha borrado nada del catálogo."})
+                break
+            mark_unreadable(rel_dir, ex)
             continue
         entries.sort(key=lambda e: e.name.lower())
         subdirs = []
         lost = False
         for e in entries:
+            rel = (rel_dir + "\\" + e.name) if rel_dir else e.name
             try:
-                if e.is_dir(follow_symlinks=False):
-                    if e.name.lower() in JUNK_DIRS or e.name.startswith("."):
+                is_dir = e.is_dir(follow_symlinks=False)
+            except OSError as ex:
+                if not dr.ok():
+                    lost = True
+                    break
+                mark_unreadable(rel, ex)
+                continue
+            try:
+                if is_dir:
+                    if (e.name.lower() in JUNK_DIRS or e.name.startswith(".")
+                            or e.name.casefold() in omitted):
                         continue
-                    rel = (rel_dir + "\\" + e.name) if rel_dir else e.name
                     try:
                         st = e.stat()
-                    except OSError:
-                        st = None
+                    except OSError as ex:
+                        if not dr.ok():
+                            lost = True
+                            break
+                        mark_unreadable(rel, ex)
+                        continue
                     sub_id = folder_id_for(rel, dir_id, e.name, st)
                     counters["dirs"] += 1
                     subdirs.append((rel, sub_id))
-                elif e.is_file(follow_symlinks=False):
-                    if _is_junk_file(e.name):
+                else:
+                    try:
+                        is_file = e.is_file(follow_symlinks=False)
+                    except OSError as ex:
+                        if not dr.ok():
+                            lost = True
+                            break
+                        mark_unreadable(rel, ex)
                         continue
-                    st = e.stat()
-                    rel = (rel_dir + "\\" + e.name) if rel_dir else e.name
+                    if not is_file:
+                        continue
+                    if _is_junk_file(e.name) or e.name.casefold() in omitted:
+                        continue
+                    try:
+                        st = e.stat()
+                    except OSError as ex:
+                        if not dr.ok():
+                            lost = True
+                            break
+                        mark_unreadable(rel, ex)
+                        continue
                     ext = e.name.rsplit(".", 1)[-1].lower() if "." in e.name else ""
                     kind = _card_kind(rel_parts_lower, ext, kind_for_ext(ext))
                     size = st.st_size
@@ -169,6 +251,7 @@ def scan_disk(disk_id: int, root: str, emit: Callable[[dict], None], ctl: Contro
                     counters["files"] += 1
                     counters["bytes"] += size
                     old = old_files.get(rel)
+                    ensure_tx()
                     if old is None:
                         prov, psrc = _provisional_date(rel_dir, e.name, mtime)
                         cur = con.execute(
@@ -193,16 +276,20 @@ def scan_disk(disk_id: int, root: str, emit: Callable[[dict], None], ctl: Contro
                             con.execute("UPDATE files SET gen=?, folder_id=? WHERE id=?", (gen, dir_id, fid))
                     seen_files.add(fid)
                     commit_maybe()
-            except OSError:
+            except OSError as ex:
                 if not dr.ok():
                     lost = True
                     break
+                mark_unreadable(rel, ex)
                 continue
         if lost:
+            commit_tx()
             if dr.wait():
                 stack.append((rel_dir, dir_id))  # repetir la carpeta entera (es idempotente)
                 continue
             incomplete = True
+            break
+        if root_failed:
             break
         stack.extend(reversed(subdirs))
         now = time.time()
@@ -211,8 +298,11 @@ def scan_disk(disk_id: int, root: str, emit: Callable[[dict], None], ctl: Contro
             emit({"ev": "progress", "phase": 1, "files": counters["files"], "dirs": counters["dirs"],
                   "bytes": counters["bytes"], "current": rel_dir})
     commit_maybe(force=True)
-    con.execute("COMMIT")
+    commit_tx()
 
+    if root_failed:
+        con.execute("UPDATE disks SET scan_state='' WHERE id=?", (disk_id,))
+        return
     if ctl.stop or incomplete:
         con.execute("UPDATE disks SET scan_state='interrumpido' WHERE id=?", (disk_id,))
         if incomplete:
@@ -225,30 +315,32 @@ def scan_disk(disk_id: int, root: str, emit: Callable[[dict], None], ctl: Contro
         emit({"ev": "error", "msg": "El disco no está disponible al terminar; no se borra nada del catálogo."})
         return
 
+    def protected(rel: str) -> bool:
+        for u in unreadable:
+            if not u:
+                return True
+            if rel == u or rel.startswith(u + "\\") or u.startswith(rel + "\\"):
+                return True
+        return False
+
     # borrar lo que ya no existe
-    gone_files = [fid for (fid, _, _) in old_files.values() if fid not in seen_files]
-    gone_folders = [fid for fid in old_folders.values() if fid not in seen_folders]
+    gone_files = [fid for path, (fid, _, _) in old_files.items()
+                  if fid not in seen_files and not protected(path)]
+    gone_folders = [fid for path, fid in old_folders.items()
+                    if fid not in seen_folders and not protected(path)]
     if gone_files or gone_folders:
-        thc = db.thumbs()
         with db.Tx(con):
-            for fid in gone_files:
-                con.execute("DELETE FROM files WHERE id=?", (fid,))
-                con.execute("DELETE FROM files_fts WHERE rowid=?", (fid,))
-                con.execute("DELETE FROM taglinks WHERE obj_type='file' AND obj_id=?", (fid,))
-                con.execute("DELETE FROM transcripts WHERE file_id=?", (fid,))
-            for fid in gone_folders:
-                con.execute("DELETE FROM folders WHERE id=?", (fid,))
-        with db.Tx(thc):
-            for fid in gone_files:
-                thc.execute("DELETE FROM thumbs WHERE file_id=?", (fid,))
-        thc.close()
+            db.purge(con, gone_files, gone_folders)
+        if gone_files:
+            db.purge_media(gone_files)
 
     link_sidecars(con, disk_id)
     backfill_dates(con, disk_id)
     compute_stats(con, disk_id)
     con.execute("UPDATE disks SET gen=?, last_scan=?, last_seen=? WHERE id=?", (gen, now_iso(), now_iso(), disk_id))
     emit({"ev": "phase_done", "phase": 1, "files": counters["files"], "dirs": counters["dirs"],
-          "new": counters["new"], "changed": counters["changed"], "removed": len(gone_files)})
+          "new": counters["new"], "changed": counters["changed"], "removed": len(gone_files),
+          "unreadable": len(unreadable)})
 
     if structure_only:
         con.execute("UPDATE disks SET scan_state='' WHERE id=?", (disk_id,))
@@ -302,7 +394,7 @@ def analyze_pending(con, disk_id: int, root: str, emit, ctl: Control, threads: i
             try:
                 info, th = media.analyze_file(absp, r["kind"], r["mtime"] or 0, media.folder_date_for(r["path"]))
             except Exception as ex:  # nunca tumbar el escaneo por un fichero raro
-                info, th = {"probe": 2, "extra": None}, []
+                info, th = {"probe": 2, "_only_probe": True}, []
                 emit({"ev": "log", "msg": f"error en {r['path']}: {ex}"})
             failed = info.get("probe") == 2 or (r["kind"] == "video" and not th)
             if not failed or dr.ok():
@@ -317,8 +409,12 @@ def analyze_pending(con, disk_id: int, root: str, emit, ctl: Control, threads: i
     def flush():
         if not batch:
             return
+        skip_thumbs = {fid for fid, info in batch if info.get("_only_probe")}
         with db.Tx(con):
             for fid, info in ((b[0], b[1]) for b in batch):
+                if info.get("_only_probe"):
+                    con.execute("UPDATE files SET probe=? WHERE id=?", (info.get("probe", 2), fid))
+                    continue
                 cols = ["duration", "width", "height", "fps", "interlaced", "vcodec", "acodec", "bitrate",
                         "achannels", "asr", "timecode", "camera", "extra", "shoot_date", "shoot_src", "probe"]
                 vals = [info.get(c) for c in cols]
@@ -327,6 +423,8 @@ def analyze_pending(con, disk_id: int, root: str, emit, ctl: Control, threads: i
                 con.execute(f"UPDATE files SET {sets} WHERE id=?", vals + [len(batch_thumbs.get(fid, [])), fid])
         with db.Tx(thc):
             for fid, ths in batch_thumbs.items():
+                if fid in skip_thumbs:
+                    continue
                 thc.execute("DELETE FROM thumbs WHERE file_id=?", (fid,))
                 for i, data in enumerate(ths):
                     thc.execute("INSERT INTO thumbs(file_id, idx, data) VALUES(?,?,?)", (fid, i, data))
@@ -334,6 +432,7 @@ def analyze_pending(con, disk_id: int, root: str, emit, ctl: Control, threads: i
         batch_thumbs.clear()
 
     batch_thumbs: dict[int, list[bytes]] = {}
+    warned_tools: set[str] = set()
     it = iter(rows)
     with ThreadPoolExecutor(max_workers=threads) as ex:
         futs = set()
@@ -347,6 +446,10 @@ def analyze_pending(con, disk_id: int, root: str, emit, ctl: Control, threads: i
             for fu in dn:
                 r, info, th = fu.result()
                 if info is not None:
+                    warn = info.get("warn")
+                    if warn and warn not in warned_tools:
+                        warned_tools.add(warn)
+                        emit({"ev": "log", "msg": warn})
                     batch.append((r["id"], info))
                     batch_thumbs[r["id"]] = th or []
                     done += 1

@@ -2,6 +2,7 @@
 // y después arranca la aplicación con el Python portable.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -15,19 +16,22 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Diogenes")]
 [assembly: System.Reflection.AssemblyProduct("Diogenes - archivo de rodajes")]
-[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
 
 public static class Launcher {
     const int Tls12Tls13 = 15360; // ServicePointManager.SecurityProtocol = Tls12 (3072) | Tls13 (12288)
-    const string UserAgent = "Diogenes/0.2";
+    const string UserAgent = "Diogenes/0.3";
     const int ProgressMax = 100;
+    const int InactivitySeconds = 60;
     const string MutexName = "Diogenes.Arranque";
+    static volatile bool cancelled;
 
     [STAThread]
     static int Main(string[] args) {
         string root = AppDomain.CurrentDomain.BaseDirectory;
         string dataDir = Path.Combine(root, "data");
         string logPath = Path.Combine(dataDir, "arranque.log");
+        cancelled = false;
         try {
             Directory.CreateDirectory(dataDir);
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)Tls12Tls13;
@@ -65,9 +69,16 @@ public static class Launcher {
             }
         } catch (Exception e) {
             Log(logPath, "ERROR: " + e);
+            if (cancelled) return 1;
+            if (!IsDiskFull(e) && HasLibraries(root, logPath)) {
+                MessageBox.Show("No se pudo preparar la actualización de Diogenes sin conexión.\n" +
+                                "Se abrirá con las librerías ya instaladas.\n\n" +
+                                "Registro: " + logPath, "Diogenes",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return Launch(root, args);
+            }
             MessageBox.Show("No se pudo preparar Diogenes:\n" + Describe(e) + "\n\n" +
-                            "Comprueba la conexión a internet y vuelve a abrir Diogenes.\n\n" +
-                            "Registro: " + logPath, "Diogenes",
+                            HintFor(e) + "\n\nRegistro: " + logPath, "Diogenes",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -129,7 +140,8 @@ public static class Launcher {
         form.ClientSize = new Size(380, 140);
         form.StartPosition = FormStartPosition.CenterScreen;
         form.MaximizeBox = false;
-        form.ControlBox = false;
+        form.MinimizeBox = false;
+        form.ControlBox = true;
         form.FormBorderStyle = FormBorderStyle.FixedDialog;
         try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
@@ -144,7 +156,7 @@ public static class Launcher {
         form.Controls.Add(label);
         form.Controls.Add(bar);
         form.FormClosing += delegate(object s, FormClosingEventArgs e) {
-            if (!workerFinished) e.Cancel = true;
+            if (!workerFinished) cancelled = true;
         };
 
         form.Show();
@@ -175,12 +187,20 @@ public static class Launcher {
         worker.Join();
 
         if (failure != null) {
+            if (cancelled) return 1;
+            if (!IsDiskFull(failure) && HasLibraries(root, logPath)) {
+                MessageBox.Show("No se pudo preparar Diogenes (sin conexión).\n" +
+                                "Se abrirá con las librerías ya instaladas.\n\n" +
+                                Describe(failure) + "\n\nRegistro: " + logPath, "Diogenes",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return Launch(root, args);
+            }
             MessageBox.Show("No se pudo preparar Diogenes:\n" + Describe(failure) + "\n\n" +
-                            "Comprueba la conexión a internet y vuelve a abrir Diogenes.\n\n" +
-                            "Registro: " + logPath, "Diogenes",
+                            HintFor(failure) + "\n\nRegistro: " + logPath, "Diogenes",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+        if (cancelled) return 1;
         return Launch(root, args);
     }
 
@@ -192,15 +212,16 @@ public static class Launcher {
 
         Log(logPath, "== Preparación iniciada");
 
-        // Instalación anterior a las marcas (Python y pip completos, sin .python-ok): se adopta tal cual,
+        // Instalación anterior a las marcas: solo se adopta si «python -m pip --version» funciona,
         // sin borrar nada (puede llevar dentro varios GB de librerías de IA).
         if (!File.Exists(pythonOk) && File.Exists(Path.Combine(runtime, "python.exe"))
-                && File.Exists(Path.Combine(runtime, "Lib", "site-packages", "pip", "__init__.py"))) {
+                && PipWorks(root, logPath)) {
             Log(logPath, "runtime\\ ya tiene Python y pip: se adopta sin reinstalar");
             File.WriteAllText(pythonOk, "ok");
         }
 
         if (!File.Exists(pythonOk)) {
+            CheckCancelled();
             if (Directory.Exists(runtime)) Directory.Delete(runtime, true);
             Directory.CreateDirectory(runtime);
             string zip = DownloadPython(cfg, logPath, stage, progress, marquee);
@@ -208,6 +229,7 @@ public static class Launcher {
             InstallPip(root, cfg, logPath, stage, progress, marquee);
         }
 
+        CheckCancelled();
         InstallLibraries(root, logPath, stage, marquee);
 
         File.WriteAllText(Path.Combine(runtime, ".base-ok"), huella);
@@ -267,7 +289,7 @@ public static class Launcher {
         Download(Get(cfg, "get_pip_url"), getpip, logPath, progress);
         marquee();
         string python = Path.Combine(root, "runtime", "python.exe");
-        RunPython(root, python, "\"" + getpip + "\" --no-warn-script-location", logPath, null);
+        RunPython(root, python, "\"" + getpip + "\" --no-warn-script-location --no-cache-dir", logPath, null);
         File.WriteAllText(Path.Combine(root, "runtime", ".python-ok"), "ok");
     }
 
@@ -276,7 +298,7 @@ public static class Launcher {
         stage("Instalando librerías…");
         string python = Path.Combine(root, "runtime", "python.exe");
         RunPython(root, python,
-            "-m pip install --no-warn-script-location -r requirements\\base.txt -c requirements\\constraints.txt",
+            "-m pip install --no-cache-dir --no-warn-script-location -r requirements\\base.txt -c requirements\\constraints.txt",
             logPath, stage);
     }
 
@@ -284,7 +306,7 @@ public static class Launcher {
     static int Launch(string root, string[] args) {
         string py = Path.Combine(root, "runtime", "pythonw.exe");
         if (!File.Exists(py)) {
-            MessageBox.Show("No encuentro runtime\\pythonw.exe junto a Diogenes.exe.\n" +
+            MessageBox.Show("Falta runtime\\pythonw.exe junto a Diogenes.exe.\n" +
                             "La carpeta del programa está incompleta.", "Diogenes",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
@@ -327,7 +349,10 @@ public static class Launcher {
         try {
             Download(url, dest, logPath, progress);
             return true;
+        } catch (OperationCanceledException) {
+            throw;
         } catch (Exception e) {
+            if (IsDiskFull(e)) throw;
             Log(logPath, "Descarga falló (" + url + "): " + e.Message);
             return false;
         }
@@ -338,17 +363,40 @@ public static class Launcher {
             wc.Headers["User-Agent"] = UserAgent;
             ManualResetEvent done = new ManualResetEvent(false);
             Exception error = null;
+            long[] lastProgress = new long[] { DateTime.UtcNow.Ticks };
+            bool cancelledHere = false;
             wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e) {
+                Interlocked.Exchange(ref lastProgress[0], DateTime.UtcNow.Ticks);
                 if (progress != null) progress(e.ProgressPercentage);
             };
             wc.DownloadFileCompleted += delegate(object s, System.ComponentModel.AsyncCompletedEventArgs e) {
                 error = e.Error;
+                if (e.Cancelled && cancelledHere) error = new OperationCanceledException();
                 done.Set();
             };
             Log(logPath, "Descargando " + url);
+            Exception failure = null;
             try {
                 wc.DownloadFileAsync(new Uri(url), dest);
-                done.WaitOne();
+                while (!done.WaitOne(500)) {
+                    if (cancelled) {
+                        cancelledHere = true;
+                        wc.CancelAsync();
+                        failure = new OperationCanceledException();
+                        break;
+                    }
+                    long last = Interlocked.Read(ref lastProgress[0]);
+                    if (DateTime.UtcNow.Ticks - last > TimeSpan.FromSeconds(InactivitySeconds).Ticks) {
+                        wc.CancelAsync();
+                        failure = new TimeoutException("La descarga se ha quedado sin avanzar durante " +
+                                                       InactivitySeconds + " s.");
+                        break;
+                    }
+                }
+                if (failure != null) {
+                    done.WaitOne(3000);
+                    throw failure;
+                }
             } finally {
                 done.Dispose();
             }
@@ -360,14 +408,42 @@ public static class Launcher {
     static string DownloadText(string url, string logPath) {
         using (WebClient wc = new WebClient()) {
             wc.Headers["User-Agent"] = UserAgent;
+            ManualResetEvent done = new ManualResetEvent(false);
+            string text = null;
+            Exception error = null;
+            long started = DateTime.UtcNow.Ticks;
+            wc.DownloadStringCompleted += delegate(object s, DownloadStringCompletedEventArgs e) {
+                if (e.Error != null) error = e.Error;
+                else text = e.Result;
+                done.Set();
+            };
             Log(logPath, "Descargando el listado de versiones de Python: " + url);
             try {
-                string text = wc.DownloadString(url);
-                Log(logPath, "Listado de versiones descargado.");
-                return text;
-            } catch (Exception e) {
-                throw new Exception("No se pudo descargar el listado de versiones de Python.", e);
+                wc.DownloadStringAsync(new Uri(url));
+                Exception failure = null;
+                while (!done.WaitOne(500)) {
+                    if (cancelled) {
+                        wc.CancelAsync();
+                        failure = new OperationCanceledException();
+                        break;
+                    }
+                    if (DateTime.UtcNow.Ticks - started > TimeSpan.FromSeconds(InactivitySeconds).Ticks) {
+                        wc.CancelAsync();
+                        failure = new TimeoutException("La descarga del listado no avanzó durante " +
+                                                       InactivitySeconds + " s.");
+                        break;
+                    }
+                }
+                if (failure != null) {
+                    done.WaitOne(3000);
+                    throw failure;
+                }
+            } finally {
+                done.Dispose();
             }
+            if (error != null) throw new Exception("No se pudo descargar el listado de versiones de Python.", error);
+            Log(logPath, "Listado de versiones descargado.");
+            return text;
         }
     }
 
@@ -392,11 +468,104 @@ public static class Launcher {
             p.Start();
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
+            while (!p.WaitForExit(500)) {
+                if (cancelled) {
+                    try { p.Kill(); } catch (Exception e) { Log(logPath, "No se pudo parar el proceso: " + e.Message); }
+                    throw new OperationCanceledException();
+                }
+            }
             p.WaitForExit();
             if (p.ExitCode != 0) {
                 throw new Exception("Un comando de Python terminó con error (código " + p.ExitCode + ").");
             }
         }
+    }
+
+    static void CheckCancelled() {
+        if (cancelled) throw new OperationCanceledException();
+    }
+
+    static bool PipWorks(string root, string logPath) {
+        string python = Path.Combine(root, "runtime", "python.exe");
+        if (!File.Exists(python)) return false;
+        try {
+            ProcessStartInfo psi = new ProcessStartInfo(python, "-m pip --version");
+            psi.WorkingDirectory = root;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            using (Process p = new Process()) {
+                p.StartInfo = psi;
+                p.Start();
+                string output = p.StandardOutput.ReadToEnd();
+                string err = p.StandardError.ReadToEnd();
+                if (!p.WaitForExit(30000)) {
+                    try { p.Kill(); } catch (Exception e) { Log(logPath, "No se pudo parar pip: " + e.Message); }
+                    Log(logPath, "python -m pip --version no respondió a tiempo");
+                    return false;
+                }
+                if (output.Length > 0) Log(logPath, "pip: " + output.Trim());
+                if (err.Length > 0) Log(logPath, "pip (error): " + err.Trim());
+                return p.ExitCode == 0;
+            }
+        } catch (Exception e) {
+            Log(logPath, "No se pudo comprobar pip: " + e.Message);
+            return false;
+        }
+    }
+
+    static bool HasLibraries(string root, string logPath) {
+        string python = Path.Combine(root, "runtime", "python.exe");
+        if (!File.Exists(python) || !File.Exists(Path.Combine(root, "runtime", "pythonw.exe"))) return false;
+        try {
+            ProcessStartInfo psi = new ProcessStartInfo(python,
+                "-c \"import PySide6, PIL, rawpy, numpy, openpyxl, huggingface_hub, mcp\"");
+            psi.WorkingDirectory = root;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            using (Process p = new Process()) {
+                p.StartInfo = psi;
+                p.Start();
+                string output = p.StandardOutput.ReadToEnd();
+                string err = p.StandardError.ReadToEnd();
+                if (!p.WaitForExit(30000)) {
+                    try { p.Kill(); } catch (Exception e) { Log(logPath, "No se pudo parar Python: " + e.Message); }
+                    return false;
+                }
+                if (p.ExitCode != 0) Log(logPath, "Librerías base no disponibles: " + err.Trim());
+                return p.ExitCode == 0;
+            }
+        } catch (Exception e) {
+            Log(logPath, "No se pudieron comprobar las librerías base: " + e.Message);
+            return false;
+        }
+    }
+
+    static bool IsDiskFull(Exception e) {
+        for (Exception cur = e; cur != null; cur = cur.InnerException) {
+            if (cur is IOException) {
+                int code = cur.HResult & 0xFFFF;
+                if (code == 112 || code == 39) return true;
+            }
+            Win32Exception w = cur as Win32Exception;
+            if (w != null && (w.NativeErrorCode == 112 || w.NativeErrorCode == 39)) return true;
+            string msg = (cur.Message ?? string.Empty).ToLowerInvariant();
+            if (msg.Contains("disk full") || msg.Contains("no space") || msg.Contains("espacio en disco") ||
+                msg.Contains("espacio insuficiente")) return true;
+        }
+        return false;
+    }
+
+    static string HintFor(Exception e) {
+        if (IsDiskFull(e)) {
+            return "No hay espacio suficiente en el disco. Libera espacio y vuelve a abrir Diogenes.";
+        }
+        return "Comprueba la conexión a internet y vuelve a abrir Diogenes.";
     }
 
     static void HandleLine(string line, string logPath, Action<string> onLine) {

@@ -7,12 +7,17 @@ Tres ficheros:
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 from pathlib import Path
 
 from .. import paths
+from . import util
 
 SCHEMA_VERSION = 1
+_MIGRATION_CATALOG = 1       # huérfanos del catálogo y FTS de transcripciones
+_MIGRATION_MEDIA = 2         # huérfanos de thumbs y emb
+_log = logging.getLogger(__name__)
 
 CATALOG_SCHEMA = r"""
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
@@ -33,6 +38,7 @@ CREATE TABLE IF NOT EXISTS disks(
   added TEXT, last_scan TEXT, last_seen TEXT, last_letter TEXT,
   notes TEXT DEFAULT '',
   opt_whisper INTEGER DEFAULT 0, opt_visual INTEGER DEFAULT 0,
+  opt_exclude TEXT DEFAULT '[{"name": "proxies", "enabled": true}]',
   gen INTEGER DEFAULT 0,
   scan_state TEXT DEFAULT '',
   file_count INTEGER DEFAULT 0, media_count INTEGER DEFAULT 0,
@@ -104,6 +110,7 @@ CREATE INDEX IF NOT EXISTS files_disk_probe ON files(disk_id, probe);
 CREATE INDEX IF NOT EXISTS files_camera ON files(camera);
 CREATE INDEX IF NOT EXISTS files_dur ON files(duration);
 CREATE INDEX IF NOT EXISTS files_sidecar ON files(sidecar_of);
+CREATE INDEX IF NOT EXISTS files_name_size ON files(name, size);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
   name, path, content='', contentless_delete=1, tokenize='trigram'
@@ -119,7 +126,7 @@ CREATE TABLE IF NOT EXISTS taglinks(
 CREATE INDEX IF NOT EXISTS taglinks_obj ON taglinks(obj_type, obj_id);
 
 CREATE TABLE IF NOT EXISTS baskets(
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, created TEXT, notes TEXT DEFAULT ''
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, created TEXT, notes TEXT DEFAULT '', origin TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS basket_items(
   basket_id INTEGER NOT NULL, file_id INTEGER NOT NULL, added TEXT,
@@ -188,24 +195,57 @@ def _connect(path: Path, schema: str, readonly: bool = False) -> sqlite3.Connect
     paths.ensure_dirs()
     con = sqlite3.connect(str(path), timeout=60, isolation_level=None, check_same_thread=False)
     con.row_factory = sqlite3.Row
+    tune(con)
+    if not readonly:
+        con.executescript(schema)
+    return con
+
+
+def _sql_norm(text) -> str:
+    return "" if text is None else util.norm(str(text))
+
+
+def tune(con: sqlite3.Connection, set_journal: bool = True) -> None:
+    """Ajustes de SQLite según el disco. `set_journal=False` para conexiones que no pueden escribir."""
+    con.create_function("norm", 1, _sql_norm, deterministic=True)
     if on_network_drive():
         # cambiar de modo exige exclusividad: si otro proceso tiene la base abierta, se reintenta otro día
         con.execute("PRAGMA busy_timeout=150")
-        try:
-            con.execute("PRAGMA journal_mode=DELETE")
-        except sqlite3.OperationalError:
-            pass
+        if set_journal:
+            try:
+                con.execute("PRAGMA journal_mode=DELETE")
+            except sqlite3.OperationalError:
+                pass
         con.execute("PRAGMA busy_timeout=60000")
         con.execute("PRAGMA synchronous=FULL")
     else:
         con.execute("PRAGMA busy_timeout=60000")
-        con.execute("PRAGMA journal_mode=WAL")
+        if set_journal:
+            con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA mmap_size=268435456")
     con.execute("PRAGMA temp_store=MEMORY")
     con.execute("PRAGMA cache_size=-65536")
-    if not readonly:
-        con.executescript(schema)
+
+
+def file_uri(path: Path, mode: str) -> str:
+    """URI de SQLite para abrir una base que ya existe: `mode` es «ro» o «rw»."""
+    uri = path.absolute().as_uri()
+    if not uri.startswith("file:///"):
+        # Ruta de red (//equipo/recurso): SQLite solo admite el equipo dentro de la ruta (file:////equipo/…).
+        uri = uri.replace("file://", "file:////", 1)
+    return f"{uri}?mode={mode}"
+
+
+def open_readonly(path: Path) -> sqlite3.Connection:
+    """Abre una base existente con mode=ro: SQLite rechaza cualquier escritura."""
+    con = sqlite3.connect(file_uri(path, "ro"), uri=True, timeout=60, isolation_level=None, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    try:
+        tune(con, set_journal=False)
+    except sqlite3.Error:
+        con.close()      # si no, una base dañada se queda bloqueada en Windows
+        raise
     return con
 
 
@@ -213,11 +253,62 @@ def catalog(readonly: bool = False) -> sqlite3.Connection:
     con = _connect(paths.CATALOG_DB, CATALOG_SCHEMA, readonly)
     if not readonly:
         migrate_catalog(con)
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        if version < _MIGRATION_MEDIA and _purge_media_orphans():
+            con.execute(f"PRAGMA user_version={_MIGRATION_MEDIA}")
         cur = con.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
         if cur is None:
             con.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('schema',?)", (str(SCHEMA_VERSION),))
     con.execute("PRAGMA foreign_keys=OFF")
     return con
+
+
+def _table_exists(con: sqlite3.Connection, name: str) -> bool:
+    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _purge_catalog_orphans(con: sqlite3.Connection) -> None:
+    if _table_exists(con, "basket_items") and _table_exists(con, "files"):
+        con.execute("DELETE FROM basket_items WHERE file_id NOT IN (SELECT id FROM files)")
+    if _table_exists(con, "taglinks"):
+        for obj_type, table in (("file", "files"), ("folder", "folders"), ("disk", "disks")):
+            if _table_exists(con, table):
+                con.execute(f"DELETE FROM taglinks WHERE obj_type=? AND obj_id NOT IN (SELECT id FROM {table})",
+                            (obj_type,))
+    if _table_exists(con, "transcripts") and _table_exists(con, "files"):
+        con.execute("DELETE FROM transcripts WHERE file_id NOT IN (SELECT id FROM files)")
+
+
+def _rebuild_transcripts_fts(con: sqlite3.Connection) -> None:
+    if _table_exists(con, "transcripts") and _table_exists(con, "transcripts_fts"):
+        con.execute("INSERT INTO transcripts_fts(transcripts_fts) VALUES('rebuild')")
+
+
+def _has_trigger(con: sqlite3.Connection, name: str) -> bool:
+    return con.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone() is not None
+
+
+def _purge_media_orphans() -> bool:
+    """Borra de thumbs.db y vectors.db lo que ya no tiene fichero en el catálogo.
+    Con el catálogo vacío no toca nada: puede ser uno recién creado a la espera de restaurar el bueno."""
+    try:
+        for path, opener, table in ((paths.THUMBS_DB, thumbs, "thumbs"),
+                                    (paths.VECTORS_DB, vectors, "emb")):
+            if not path.exists():
+                continue
+            media_con = opener()
+            try:
+                media_con.execute("ATTACH DATABASE ? AS cat", (str(paths.CATALOG_DB),))
+                if media_con.execute("SELECT 1 FROM cat.files LIMIT 1").fetchone() is None:
+                    return False
+                media_con.execute(f"DELETE FROM main.{table} WHERE file_id NOT IN (SELECT id FROM cat.files)")
+                media_con.execute("DETACH DATABASE cat")
+            finally:
+                media_con.close()
+    except sqlite3.Error as ex:
+        _log.warning("no se pudieron purgar los huérfanos de miniaturas y huellas: %s", ex)
+        return False
+    return True
 
 
 def migrate_catalog(con: sqlite3.Connection) -> None:
@@ -227,6 +318,23 @@ def migrate_catalog(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE disks ADD COLUMN closed INTEGER DEFAULT 0")
     if "backup_offsite" not in cols:
         con.execute("ALTER TABLE disks ADD COLUMN backup_offsite TEXT DEFAULT ''")
+    if "opt_exclude" not in cols:
+        con.execute("ALTER TABLE disks ADD COLUMN opt_exclude TEXT DEFAULT "
+                    "'[{\"name\": \"proxies\", \"enabled\": true}]'")
+    bcols = {r[1] for r in con.execute("PRAGMA table_info(baskets)")}
+    if bcols and "origin" not in bcols:
+        con.execute("ALTER TABLE baskets ADD COLUMN origin TEXT DEFAULT ''")
+    version = con.execute("PRAGMA user_version").fetchone()[0]
+    if version < _MIGRATION_CATALOG and _table_exists(con, "files"):
+        # Con los disparadores puestos, reconstruir antes deja que el borrado de transcripciones
+        # huérfanas mantenga el FTS cuadrado; sin ellos hay que reconstruir después.
+        if _has_trigger(con, "tr_ad"):
+            _rebuild_transcripts_fts(con)
+            _purge_catalog_orphans(con)
+        else:
+            _purge_catalog_orphans(con)
+            _rebuild_transcripts_fts(con)
+        con.execute(f"PRAGMA user_version={_MIGRATION_CATALOG}")
 
 
 def thumbs(readonly: bool = False) -> sqlite3.Connection:
@@ -290,3 +398,48 @@ class Tx:
         else:
             self.con.execute("ROLLBACK")
         return False
+
+
+def _chunks(values: list[int], size: int = 500):
+    for i in range(0, len(values), size):
+        yield values[i:i + size]
+
+
+def purge(con: sqlite3.Connection, file_ids, folder_ids=()) -> None:
+    """Borra del catálogo ficheros y carpetas y todo lo que cuelga de ellos.
+    Se ejecuta en la transacción abierta por quien llama; no hace COMMIT."""
+    fids = list(file_ids)
+    for chunk in _chunks(fids):
+        marks = ",".join("?" * len(chunk))
+        con.execute(f"DELETE FROM files_fts WHERE rowid IN ({marks})", chunk)
+        con.execute(f"DELETE FROM taglinks WHERE obj_type='file' AND obj_id IN ({marks})", chunk)
+        con.execute(f"DELETE FROM basket_items WHERE file_id IN ({marks})", chunk)
+        con.execute(f"DELETE FROM transcripts WHERE file_id IN ({marks})", chunk)
+        con.execute(f"DELETE FROM files WHERE id IN ({marks})", chunk)
+    for chunk in _chunks(list(folder_ids)):
+        marks = ",".join("?" * len(chunk))
+        con.execute(f"DELETE FROM taglinks WHERE obj_type='folder' AND obj_id IN ({marks})", chunk)
+        con.execute(f"DELETE FROM folders WHERE id IN ({marks})", chunk)
+
+
+def purge_media(file_ids) -> None:
+    """Borra miniaturas y huellas visuales de esos ficheros. Propaga cualquier error."""
+    fids = list(file_ids)
+    if not fids:
+        return
+    thc = thumbs()
+    try:
+        with Tx(thc):
+            for chunk in _chunks(fids):
+                marks = ",".join("?" * len(chunk))
+                thc.execute(f"DELETE FROM thumbs WHERE file_id IN ({marks})", chunk)
+    finally:
+        thc.close()
+    vc = vectors()
+    try:
+        with Tx(vc):
+            for chunk in _chunks(fids):
+                marks = ",".join("?" * len(chunk))
+                vc.execute(f"DELETE FROM emb WHERE file_id IN ({marks})", chunk)
+    finally:
+        vc.close()

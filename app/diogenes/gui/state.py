@@ -38,11 +38,11 @@ class AppState(QObject):
         sig = drives.quick_signature()
         if sig == self._sig and not force:
             return
-        self._sig = sig
         try:
             vols = drives.list_volumes(with_bus=True)
         except Exception:
             return
+        self._sig = sig
         old_letters = {v.letter for v in self.volumes}
         self.volumes = vols
         new_conn: dict[int, drives.Volume] = {}

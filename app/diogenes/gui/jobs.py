@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 
@@ -11,18 +13,23 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 from .. import paths
 from ..core import componentes
 from ..core.util import fmt_int, fmt_missing, fmt_size
+from .job_sessions import SessionStore, merge, session_key
 
 KIND_LABEL = {"scan": "escaneo", "analyze": "miniaturas", "whisper": "transcripción", "visual": "búsqueda visual",
+              "passages": "preparar búsqueda por voz",
               "componentes": "componentes", "mirror-check": "comprobar copia",
               "mirror-copy": "completar copia", "mirror-verify": "verificar copia",
               "mirror-empty-trash": "vaciar retirados"}
 MIRROR_KINDS = ("mirror-check", "mirror-copy", "mirror-verify", "mirror-empty-trash")
 # Qué componentes necesita cada tipo de trabajo para poder arrancar.
-KIND_FEATURE = {"scan": "scan", "analyze": "scan", "whisper": "whisper", "visual": "visual"}
+KIND_FEATURE = {"scan": "scan", "analyze": "scan", "whisper": "whisper", "visual": "visual",
+                "passages": "phrases"}
 WAIT_COMPONENTS = "esperando a que se descarguen los componentes"
 FAILED_COMPONENTS = "faltan componentes: la descarga no terminó; reinténtala"
 MIRROR_WAIT = "conecta el disco y su copia"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+FILES_ARG_LIMIT = 2000  # tras esto, la lista de ids va en un fichero temporal dentro de data/tmp
+_FAILED_TO_START = QProcess.ProcessError.FailedToStart
 
 
 def _mirror_message(kind: str, ev: dict) -> str:
@@ -38,7 +45,10 @@ def _mirror_message(kind: str, ev: dict) -> str:
             text += f" · {fmt_int(ev['failed'])} fallidos"
         return text
     if kind == "mirror-verify":
-        return f"{fmt_int(ev.get('checked', 0))} comprobados · {fmt_int(ev.get('repaired', 0))} reparados"
+        text = f"{fmt_int(ev.get('checked', 0))} comprobados · {fmt_int(ev.get('repaired', 0))} reparados"
+        if ev.get("failed"):
+            text += f" · {fmt_int(ev['failed'])} fallidos"
+        return text
     if kind == "mirror-empty-trash":
         return f"{fmt_size(ev.get('freed', 0))} liberados"
     return ""
@@ -65,11 +75,17 @@ class Job:
     cur_total: float = 0
     message: str = ""
     started: float = 0.0
+    phase_started: float = 0.0
+    rate_seen: float = 0.0          # última velocidad no nula (algunos avisos llegan sin ella)
+    prev: dict | None = None        # cifras de sesiones anteriores de esta fase (job_sessions)
+    session_saved: bool = False
     log: list[str] = field(default_factory=list)
     proc: QProcess | None = None
     structure_only: bool = False
     backup_id: int = 0
     result: dict = field(default_factory=dict)
+    feature: str = ""
+    files_file: str = ""
 
     @property
     def title(self) -> str:
@@ -85,7 +101,7 @@ class Job:
 
     @property
     def gpu(self) -> bool:
-        return self.kind in ("whisper", "visual")
+        return self.kind in ("whisper", "visual", "passages")
 
     @property
     def cur_frac(self) -> float | None:
@@ -107,48 +123,87 @@ class JobManager(QObject):
         self._closing = False
         self._components_done: set[int] = set()
         self._components_failed = False
+        self._components_failed_feature = ""
         self._missing_cache: dict[str, list[str]] = {}
+
+    @property
+    def sessions(self) -> SessionStore:
+        return SessionStore(self.state.settings)
+
+    def _save_session(self, j: Job):
+        """Interrumpido: suma la sesión a las anteriores de su fase y las guarda (una sola vez)."""
+        if j.session_saved or j.kind == "componentes":
+            return
+        j.session_saved = True
+        merged = merge(j.prev, j, time.time())
+        if merged is not None and merged is not j.prev:
+            self.sessions.put(session_key(j), merged)
+
+    def _enter_phase(self, j: Job, label: str):
+        """Nueva fase: la anterior terminó (fuera sus cifras guardadas) y se cargan las de la nueva."""
+        if j.label and j.kind != "componentes":
+            self.sessions.drop(session_key(j))
+        j.label = label
+        j.phase_started = time.time()
+        j.rate_seen = 0.0
+        j.prev = self.sessions.get(session_key(j)) if label and j.kind != "componentes" else None
 
     # ------------------------------------------------------------------
     def missing(self, feature: str) -> list[str]:
         """Componentes que faltan para una funcionalidad. «scan» solo mira ficheros; el resto sale
-        de una única comprobación de «all» (lanza un subproceso), guardada hasta que cambie algo."""
+        de una única comprobación de «all» (lanza un subproceso), guardada hasta que cambie algo.
+        «phrases» va aparte: su modelo no entra en «all» porque solo se baja si se pide."""
         if feature == "scan":
             return componentes.missing("scan")
-        if "all" not in self._missing_cache:
-            self._missing_cache["all"] = componentes.missing("all")
-        return [c for c in self._missing_cache["all"] if c in componentes.FEATURES[feature]]
+        source = "phrases" if feature == "phrases" else "all"
+        if source not in self._missing_cache:
+            self._missing_cache[source] = componentes.missing(source)
+        return [c for c in self._missing_cache[source] if c in componentes.FEATURES[feature]]
 
     def _invalidate_missing(self):
         self._missing_cache.clear()
 
-    def _mark_components_failed(self):
+    def _mark_components_failed(self, j: Job | None = None):
         self._components_failed = True
+        if j is not None:
+            self._components_failed_feature = j.feature
         self._invalidate_missing()
         self._schedule()  # los que esperaban pasan a mostrar el aviso de fallo
 
     def add(self, kind: str, disk_id: int, disk_name: str, root: str | None = None, files=None,
-            structure_only: bool = False, backup_id: int = 0) -> Job | None:
+            structure_only: bool = False, backup_id: int = 0, feature: str = "") -> Job | None:
         for j in self.jobs:
-            if (j.kind == kind and j.disk_id == disk_id and j.backup_id == backup_id
+            if (j.kind == kind and j.disk_id == disk_id and j.backup_id == backup_id and j.feature == feature
                     and j.state in ("en cola", "activo", "pausado") and not files and not j.files):
                 return j
         j = Job(self._next, kind, disk_id, disk_name, root, list(files or []), structure_only=structure_only,
-                backup_id=backup_id)
+                backup_id=backup_id, feature=feature)
         self._next += 1
         self.jobs.append(j)
         self.changed.emit(j)
         if kind == "componentes":
             self._components_failed = False
-        try:
-            needs = self._needs_components(kind)
-        except componentes.ComponentError as ex:
-            self.components_error.emit(str(ex))
-            needs = False
-        if needs and not self._components_pending():
-            self.add("componentes", 0, "programa")
+        self._request_components(kind)
         self._schedule()
         return j
+
+    def _request_components(self, kind: str):
+        """Encola la descarga de lo que le falte a este tipo de trabajo; `add` no la repite si ya espera."""
+        try:
+            needs = self._needs_components(kind)
+        except componentes.ComponentError:
+            return  # _schedule avisa del error al comprobar los trabajos en cola
+        if needs:
+            self.add("componentes", 0, "programa", feature="phrases" if kind == "passages" else "")
+
+    def prepare_passages(self) -> Job:
+        """Botón «Preparar»: si el trabajo ya esperaba tras una descarga fallida, la vuelve a pedir."""
+        waiting = any(j.kind == "passages" and j.state == "en cola" for j in self.jobs)
+        job = self.add("passages", 0, "todo el catálogo")
+        if waiting:
+            self._request_components("passages")
+            self._schedule()
+        return job
 
     def active(self) -> list[Job]:
         return [j for j in self.jobs if j.state in ("activo", "pausado")]
@@ -160,6 +215,21 @@ class JobManager(QObject):
         disk_kinds = ("scan", "analyze") + tuple(k for k in MIRROR_KINDS if k != "mirror-empty-trash")
         return any(j.disk_id == disk_id and j.state in ("activo", "pausado") and j.kind in disk_kinds
                    for j in self.jobs)
+
+    def has_disk(self, disk_id: int) -> bool:
+        """Hay trabajo activo, en pausa o en cola de ese disco o de sus copias."""
+        live = ("activo", "pausado", "en cola")
+        if any(j.state in live and j.disk_id == disk_id for j in self.jobs):
+            return True
+        lib = getattr(self.state, "lib", None)
+        if lib is None:
+            return False
+        try:
+            copy_ids = {b["id"] for b in lib.backups(disk_id)}
+        except Exception as ex:
+            self.components_error.emit(f"No se pudieron comprobar las copias del disco {disk_id}: {ex}")
+            return False
+        return any(j.state in live and j.backup_id in copy_ids for j in self.jobs)
 
     def _mirror_can_start(self, j: Job) -> bool:
         """El trabajo de copia necesita B conectado y, salvo vaciar retirados, también A."""
@@ -197,31 +267,30 @@ class JobManager(QObject):
 
     def _schedule(self):
         # La descarga de componentes no usa disco ni cuenta para max_parallel: arranca ya.
+        # De una en una: dos a la vez instalarían lo mismo en la misma carpeta.
+        downloading = any(j.kind == "componentes" and j.state in ("activo", "pausado") for j in self.jobs)
         for j in self.jobs:
-            if j.kind == "componentes" and j.state == "en cola":
+            if j.kind == "componentes" and j.state == "en cola" and not downloading:
                 self._start(j)
                 return
         blocked = set()
-        warning = None
-        if self._components_pending():
-            warning = WAIT_COMPONENTS
-        elif self._components_failed:
-            warning = FAILED_COMPONENTS
-        if warning:
-            error = None
-            for j in self.jobs:
-                if j.state != "en cola":
-                    continue
-                try:
-                    needs = self._needs_components(j.kind)
-                except componentes.ComponentError as ex:
-                    error = str(ex)
-                    needs = False
-                if needs:
+        warning = WAIT_COMPONENTS if self._components_pending() else (
+            FAILED_COMPONENTS if self._components_failed else "")
+        error = None
+        for j in self.jobs:
+            if j.state != "en cola" or j.kind == "componentes":
+                continue
+            try:
+                needs = self._needs_components(j.kind)
+            except componentes.ComponentError as ex:
+                error = str(ex)
+                needs = True
+            if needs:
+                blocked.add(id(j))
+                if warning:
                     j.message = warning
-                    blocked.add(id(j))
-            if error:  # un solo aviso por pasada, no uno por trabajo en cola
-                self.components_error.emit(error)
+        if error:  # un solo aviso por pasada, no uno por trabajo en cola
+            self.components_error.emit(error)
         for j in self.jobs:
             if j.state == "en cola" and j.message in (WAIT_COMPONENTS, FAILED_COMPONENTS) and id(j) not in blocked:
                 j.message = ""
@@ -235,7 +304,7 @@ class JobManager(QObject):
             for j in self.jobs:
                 if j.state != "en cola" or id(j) in blocked:
                     continue
-                if j.kind == "visual":
+                if j.kind in ("visual", "passages"):
                     self._start(j)
                     return
                 if j.kind in MIRROR_KINDS:
@@ -284,22 +353,65 @@ class JobManager(QObject):
                 self._start(j)
                 scans.append(j)
 
+    def _cleanup_files_file(self, j: Job):
+        path = j.files_file
+        j.files_file = ""
+        if not path:
+            return
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as ex:
+            j.log.append(f"No se pudo borrar el fichero temporal {path} ({ex}); bórralo a mano.")
+
+    def _files_args(self, j: Job) -> list[str]:
+        text = ",".join(map(str, j.files))
+        if len(text) <= FILES_ARG_LIMIT:
+            return ["--files", text]
+        tmp_dir = paths.DATA / "tmp"
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            fd, path = tempfile.mkstemp(prefix=f"ids_{j.id}_", suffix=".txt", dir=str(tmp_dir))
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except OSError as ex:
+            raise OSError(f"No se pudo escribir la lista de ficheros en {tmp_dir} ({ex}). "
+                          "Comprueba el espacio libre en data y vuelve a intentarlo.") from ex
+        j.files_file = path
+        return ["--files-file", path]
+
     def _start(self, j: Job):
         p = QProcess(self)
         p.setProgram(paths.python_exe(console=False))
-        if j.kind == "componentes":
-            args = ["-u", "-m", "diogenes", "worker", "componentes"]
-        else:
-            threads = int(self.state.settings["scan_threads"] or 3)
-            args = ["-u", "-m", "diogenes", "worker", j.kind, "--disk", str(j.disk_id), "--threads", str(threads)]
-            if j.root:
-                args += ["--root", j.root]
-            if j.kind in MIRROR_KINDS:
-                args += ["--backup", str(j.backup_id)]
-            if j.files:
-                args += ["--files", ",".join(map(str, j.files))]
-            if j.structure_only:
-                args += ["--structure-only"]
+        try:
+            if j.kind == "componentes":
+                args = ["-u", "-m", "diogenes", "worker", "componentes"]
+                if j.feature and j.feature != "all":
+                    args += ["--feature", j.feature]
+            elif j.kind == "passages":
+                args = ["-u", "-m", "diogenes", "worker", "passages"]
+            else:
+                threads = int(self.state.settings["scan_threads"] or 3)
+                args = ["-u", "-m", "diogenes", "worker", j.kind, "--disk", str(j.disk_id),
+                        "--threads", str(threads)]
+                if j.root:
+                    args += ["--root", j.root]
+                if j.kind in MIRROR_KINDS:
+                    args += ["--backup", str(j.backup_id)]
+                if j.files:
+                    args += self._files_args(j)
+                if j.structure_only:
+                    args += ["--structure-only"]
+        except OSError as ex:
+            j.state = "error"
+            j.message = str(ex)
+            j.log.append(j.message)
+            self._save_session(j)
+            self.changed.emit(j)
+            self.finished.emit(j)
+            self._schedule()
+            return
         p.setArguments(args)
         p.setWorkingDirectory(str(paths.ROOT))
         env = QProcessEnvironment.systemEnvironment()
@@ -309,6 +421,7 @@ class JobManager(QObject):
         p.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         p.setStandardInputFile(QProcess.nullDevice())
         buf = {"data": b""}
+        done_state = {"done": False}
 
         def on_out():
             if self._closing:
@@ -332,17 +445,39 @@ class JobManager(QObject):
                 j.log.append(t[-2000:])
 
         def on_done(code, status):
-            if self._closing:
+            if self._closing or done_state["done"]:
                 return
+            done_state["done"] = True
             if j.state not in ("hecho", "parado", "error"):
                 j.state = "hecho" if code == 0 else "error"
+            if j.state in ("parado", "error"):
+                self._save_session(j)
                 if code != 0 and not j.message:
                     j.message = (j.log[-1] if j.log else f"código {code}")[-300:]
             if j.kind == "componentes":
                 if j.state == "hecho":
                     self._components_finished(j)
                 elif j.state in ("error", "parado"):
-                    self._mark_components_failed()
+                    self._mark_components_failed(j)
+            self._cleanup_files_file(j)
+            j.proc = None
+            self.changed.emit(j)
+            self.finished.emit(j)
+            self._schedule()
+
+        def on_error(err):
+            if self._closing or done_state["done"] or err != _FAILED_TO_START:
+                return
+            done_state["done"] = True
+            detail = p.errorString() if hasattr(p, "errorString") else ""
+            j.state = "error"
+            j.message = (f"No se pudo arrancar el trabajo{': ' + detail if detail else ''}. "
+                         "Comprueba que Diogenes está completo y vuelve a intentarlo.")
+            j.log.append(j.message)
+            self._save_session(j)
+            if j.kind == "componentes":
+                self._mark_components_failed(j)
+            self._cleanup_files_file(j)
             j.proc = None
             self.changed.emit(j)
             self.finished.emit(j)
@@ -351,6 +486,9 @@ class JobManager(QObject):
         p.readyReadStandardOutput.connect(on_out)
         p.readyReadStandardError.connect(on_err)
         p.finished.connect(on_done)
+        error_signal = getattr(p, "errorOccurred", None)
+        if error_signal is not None:
+            error_signal.connect(on_error)
         j.proc = p
         j.state = "activo"
         j.started = time.time()
@@ -363,6 +501,7 @@ class JobManager(QObject):
             return
         self._components_done.add(j.id)
         self._components_failed = False
+        self._components_failed_feature = ""
         self._invalidate_missing()
         self._schedule()
         self.components_ready.emit()
@@ -376,7 +515,7 @@ class JobManager(QObject):
         e = ev.get("ev")
         if e == "phase":
             j.phase = ev.get("phase", 0)
-            j.label = ev.get("label", "")
+            self._enter_phase(j, ev.get("label", ""))
             j.total = ev.get("total", 0) or 0
             j.done = 0
             j.cur_done = 0
@@ -387,6 +526,8 @@ class JobManager(QObject):
             j.done = ev.get("done", j.done)
             j.total = ev.get("total", j.total)
             j.mbps = ev.get("mbps", 0) or 0
+            if j.mbps:
+                j.rate_seen = j.mbps
             j.eta = ev.get("eta")
             j.current = ev.get("current", "")
             j.cur_done = ev.get("cur_done", 0) or 0
@@ -398,11 +539,16 @@ class JobManager(QObject):
         elif e == "done":
             j.state = "hecho"
             j.done = j.total
+            if j.label and j.kind != "componentes":
+                self.sessions.drop(session_key(j))
             self._components_finished(j)
+            if j.kind == "whisper" and paths.PASSAGES_DB.exists():
+                self.add("passages", 0, "todo el catálogo")
         elif e == "stopped":
             j.state = "parado"
+            self._save_session(j)
             if j.kind == "componentes":
-                self._mark_components_failed()
+                self._mark_components_failed(j)
         elif e == "paused":
             j.state = "pausado"
         elif e == "resumed":
@@ -413,7 +559,7 @@ class JobManager(QObject):
             if ev.get("trace"):
                 j.log.append(ev["trace"])
             if j.kind == "componentes":
-                self._mark_components_failed()
+                self._mark_components_failed(j)
         elif e == "log":
             j.log.append(ev.get("msg", ""))
             j.log = j.log[-300:]
@@ -440,6 +586,8 @@ class JobManager(QObject):
                 pass
 
     def pause(self, j: Job):
+        if j.kind == "componentes":
+            return  # las descargas no se pueden pausar
         self._send(j, "pause")
 
     def resume(self, j: Job):
@@ -449,7 +597,7 @@ class JobManager(QObject):
         if j.state == "en cola":
             j.state = "parado"
             if j.kind == "componentes":
-                self._mark_components_failed()
+                self._mark_components_failed(j)
                 self.changed.emit(j)
                 self._schedule()
                 return
@@ -468,6 +616,7 @@ class JobManager(QObject):
                         pass
         for j in self.jobs:
             if j.state in ("activo", "pausado"):
+                self._save_session(j)
                 self._send(j, "stop")
         for j in self.jobs:
             if j.proc:
@@ -482,8 +631,9 @@ class JobManager(QObject):
         self.changed.emit(None)
 
     def retry_components(self) -> Job | None:
-        """Reintenta la descarga de componentes y libera los trabajos que esperaban."""
-        j = self.add("componentes", 0, "programa")
+        """Reintenta la descarga fallida con la misma feature que necesitaba el trabajo."""
+        feature = self._components_failed_feature
+        j = self.add("componentes", 0, "programa", feature=feature)
         self._schedule()  # ya con el trabajo en marcha, los que esperan vuelven al aviso de espera
         return j
 

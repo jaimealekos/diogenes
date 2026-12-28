@@ -41,6 +41,16 @@ def rels(entries) -> list[str]:
     return [e.rel for e in entries]
 
 
+def norm(path) -> str:
+    """Ruta normalizada sin el prefijo \\\\?\\ que ahora llevan todas las rutas absolutas."""
+    text = os.path.normcase(os.path.abspath(str(path)))
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
 class _BrokenEntry:
     """Entrada de scandir cuyo stat() falla (fichero ilegible)."""
 
@@ -202,7 +212,7 @@ class TestCompare(MirrorCase):
         bloqueada = os.path.normcase(os.path.abspath(os.path.join(self.src, "sub")))
 
         def fake_scandir(path=".", *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(path))) == bloqueada:
+            if norm(path) == bloqueada:
                 raise PermissionError("sin permisos")
             return real_scandir(path, *args, **kwargs)
 
@@ -218,7 +228,7 @@ class TestCompare(MirrorCase):
         bloqueada = os.path.normcase(os.path.abspath(os.path.join(self.dst, "sub")))
 
         def fake_scandir(path=".", *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(path))) == bloqueada:
+            if norm(path) == bloqueada:
                 raise PermissionError("sin permisos")
             return real_scandir(path, *args, **kwargs)
 
@@ -236,12 +246,12 @@ class TestCompare(MirrorCase):
         svol = os.path.normcase(os.path.abspath(self.svol)).rstrip("\\")
 
         def fake_scandir(path=".", *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(path))) == src_root:
+            if norm(path) == src_root:
                 raise OSError("el disco se fue")
             return real_scandir(path, *args, **kwargs)
 
         def fake_isdir(path, *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(path))).rstrip("\\") == svol:
+            if norm(path).rstrip("\\") == svol:
                 return False
             return real_isdir(path, *args, **kwargs)
 
@@ -261,7 +271,7 @@ class TestCompare(MirrorCase):
 
         def fake_scandir(path=".", *args, **kwargs):
             it = real_scandir(path, *args, **kwargs)
-            if os.path.normcase(os.path.abspath(str(path))) == raiz_a:
+            if norm(path) == raiz_a:
                 return _Scandir(it, "ilegible.bin")
             return it
 
@@ -387,7 +397,7 @@ class TestApply(MirrorCase):
         dst_file = os.path.join(self.dst, "cambia.bin")
 
         def fake_replace(a, b, *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(dst_file)):
+            if norm(a) == norm(dst_file):
                 raise PermissionError("no se puede mover")
             return real_replace(a, b, *args, **kwargs)
 
@@ -473,7 +483,7 @@ class TestApply(MirrorCase):
         dvol = os.path.normcase(os.path.abspath(self.dvol)).rstrip("\\")
 
         def fake_isdir(path, *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(path))).rstrip("\\") == dvol:
+            if norm(path).rstrip("\\") == dvol:
                 return False
             return real_isdir(path, *args, **kwargs)
 
@@ -537,7 +547,7 @@ class TestUtilidades(MirrorCase):
         largo = os.path.join(self.base, "x" * 300)
         self.assertTrue(mirror.long_path(largo).startswith("\\\\?\\"))
         corto = os.path.join(self.base, "a.bin")
-        self.assertEqual(mirror.long_path(corto), corto)
+        self.assertEqual(mirror.long_path(corto), "\\\\?\\" + corto)
 
     def test_first_level_match(self):
         write(os.path.join(self.src, "f1.bin"), b"1", T)
@@ -563,7 +573,7 @@ class TestUtilidades(MirrorCase):
         raiz_b = os.path.normcase(os.path.abspath(self.dvol))
 
         def fake_scandir(path=".", *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(path))) == raiz_b:
+            if norm(path) == raiz_b:
                 raise PermissionError("el disco B no está")
             return real_scandir(path, *args, **kwargs)
 
@@ -579,7 +589,7 @@ class TestUtilidades(MirrorCase):
         rotos = os.path.normcase(os.path.abspath(os.path.join(self.dvol, "Rotos")))
 
         def fake_scandir(path=".", *args, **kwargs):
-            if os.path.normcase(os.path.abspath(str(path))) == rotos:
+            if norm(path) == rotos:
                 raise PermissionError("sin permisos")
             return real_scandir(path, *args, **kwargs)
 

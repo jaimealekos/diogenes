@@ -6,3 +6,4 @@ rawpy==0.28.0
 numpy==2.5.5
 openpyxl==3.1.5
 huggingface_hub==2.4.0
+mcp==2.4.1

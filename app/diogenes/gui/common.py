@@ -1,6 +1,7 @@
-"""Piezas reutilizables de la interfaz: caché de miniaturas, barras ASCII, Diógenes, avisos."""
+"""Piezas reutilizables de la interfaz: caché de miniaturas, rótulos, botones y avisos."""
 from __future__ import annotations
 
+import logging
 import queue
 import random
 import threading
@@ -12,19 +13,11 @@ from PySide6.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLab
                                QVBoxLayout, QWidget)
 
 from ..core import db
-from . import skin as S
+from .appearance import set_icon
 
-
-def ascii_bar(frac: float, width: int = 22) -> str:
-    frac = max(0.0, min(1.0, frac))
-    full = int(frac * width)
-    part = frac * width - full
-    blocks = " ▏▎▍▌▋▊▉"
-    s = "█" * full
-    if full < width:
-        s += blocks[int(part * 8)] if part > 0.05 else "░"
-        s += "░" * (width - full - 1)
-    return s
+# Papeles del icono (en reposo, activo) según la clase del botón; el resto usa los de `set_icon`.
+ICON_ROLES = {"Primary": ("on-accent", "on-accent"), "Danger": ("error-text", "error-text")}
+_log = logging.getLogger(__name__)
 
 
 def html_escape(t: str) -> str:
@@ -43,7 +36,7 @@ class ThumbLoader(QObject):
         self.q: queue.LifoQueue = queue.LifoQueue()
         self.pending: set[tuple[int, int]] = set()
         self.lock = threading.Lock()
-        self._images: dict[tuple[int, int], QImage | None] = {}
+        self._images: dict[tuple[int, int], tuple[QImage | None, bool]] = {}
         self.t = threading.Thread(target=self._run, daemon=True)
         self.t.start()
         self._timer = QTimer(self)
@@ -81,24 +74,31 @@ class ThumbLoader(QObject):
         con = db.thumbs()
         while True:
             key = self.q.get()
+            img = None
+            error = False
             try:
                 r = con.execute("SELECT data FROM thumbs WHERE file_id=? AND idx=?", key).fetchone()
-                img = None
                 if r and r[0]:
                     img = QImage()
                     if not img.loadFromData(r[0]):
+                        _log.warning("la miniatura %s no es una imagen válida", key)
                         img = None
-            except Exception:
+                        error = True
+            except Exception as ex:
+                _log.warning("no se pudo cargar la miniatura %s: %s", key, ex)
                 img = None
+                error = True
             with self.lock:
-                self._images[key] = img
+                self._images[key] = (img, error)
 
     def _drain(self):
         with self.lock:
             items = list(self._images.items())
             self._images.clear()
-        for key, img in items:
+        for key, (img, error) in items:
             self.pending.discard(key)
+            if error:
+                continue
             self.cache[key] = QPixmap.fromImage(img) if img is not None else None
             while len(self.cache) > self.capacity:
                 self.cache.popitem(last=False)
@@ -131,7 +131,9 @@ class Toast(QFrame):
             b = QPushButton(action)
             b.clicked.connect(lambda: (cb and cb(), self.close()))
             lay.addWidget(b)
-        x = QPushButton("×")
+        x = QPushButton()
+        set_icon(x, "close")
+        x.setToolTip("Cerrar aviso")
         x.setObjectName("Flat")
         x.clicked.connect(self.close)
         lay.addWidget(x)
@@ -161,22 +163,53 @@ def label(text: str = "", obj: str | None = None, rich: bool = False, wrap: bool
 
 
 def head(text: str) -> QLabel:
-    """Cabecera estilo «libro»: rótulo en versalitas de rúbrica sobre un filete."""
-    sk = S.current()
-    l = QLabel()
-    l.setTextFormat(Qt.TextFormat.RichText)
-    l.setText(f'<span style="color:{sk.hex("accent")}; font-variant:small-caps; letter-spacing:1px">'
-              f'{html_escape(text)}</span>')
-    l.setStyleSheet(f"border-top:1px solid {sk.hex('border')}; padding-top:6px;")
+    """Rótulo de una página o de un bloque; su aspecto está en style.qss (#Head)."""
+    l = QLabel(text)
+    l.setTextFormat(Qt.TextFormat.PlainText)
     l.setObjectName("Head")
+    l.setIndent(0)     # con relleno en la hoja de estilo, Qt añade sangría
     l.setMinimumWidth(10)
+    return l
+
+
+class FitLabel(QLabel):
+    """Rótulo de una línea que enseña la versión más larga que cabe entera, o ninguna: nunca texto cortado."""
+
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setMinimumWidth(1)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._variants: list[str] = []
+
+    def set_variants(self, *variants: str) -> None:
+        """Versiones del texto, de la más larga a la más corta."""
+        self._variants = list(variants)
+        self._choose()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._choose()
+
+    def _choose(self):
+        for text in (*self._variants, ""):
+            self.setText(text)
+            if self.sizeHint().width() <= self.width():
+                return
+
+
+def view_title(text: str) -> QLabel:
+    """Título de una página (#ViewTitle)."""
+    l = head(text)
+    l.setObjectName("ViewTitle")
     return l
 
 
 def button(text: str, icon: str | None = None, obj: str | None = None, cb=None, tip: str = "") -> QPushButton:
     b = QPushButton(text)
     if icon:
-        b.setIcon(S.current().icon(icon, "accent", "bg"))
+        set_icon(b, icon, *ICON_ROLES.get(obj, ()))
     if obj:
         b.setObjectName(obj)
     if cb:
@@ -195,7 +228,7 @@ from PySide6.QtWidgets import QLayout as _QLayout, QSizePolicy as _QSP
 class FlowLayout(_QLayout):
     """Coloca los widgets en fila y pasa a la siguiente cuando no caben (no impone ancho mínimo)."""
 
-    def __init__(self, parent=None, hspacing=6, vspacing=4, align_right_from: int | None = None):
+    def __init__(self, parent=None, hspacing=8, vspacing=8):
         super().__init__(parent)
         self._items = []
         self.h, self.v = hspacing, vspacing

@@ -13,6 +13,7 @@
     --letra: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
   }
   * { box-sizing: border-box; }
+  img, canvas { max-width:100%; }
   html { background: var(--papel); }
   body { margin: 0; color: var(--tinta); font: 16px/1.55 var(--letra); }
   a { color: var(--rubrica); }
@@ -26,10 +27,10 @@
   .note { color: var(--tenue); font-style: italic; font-size: 14px; margin: 0 0 14px; max-width: 100ch; }
 
   .escena { display: flex; gap: 44px; align-items: flex-start; margin-top: 26px; flex-wrap: wrap; }
-  .panel { width: 420px; text-align: center; }
+  .panel { width: 420px; max-width: 100%; text-align: center; }
   .marco { padding: 5px; border: 1px solid var(--tinta); outline: 3px double var(--tinta); outline-offset: 3px;
-           background: var(--papel); display: inline-block; }
-  #stage { display: block; width: 372px; height: 558px; }
+           background: var(--papel); display: inline-block; max-width: 100%; }
+  #stage { display: block; width: 372px; max-width: 100%; height: auto; aspect-ratio: 2 / 3; }
   .num { margin-top: 16px; font-variant: small-caps; letter-spacing: .2em; color: var(--tenue); font-size: 13px; }
   .tit { font-style: italic; font-size: 19px; }
   .est { color: var(--rubrica); font-variant: small-caps; letter-spacing: .1em; font-size: 15px; margin-top: 2px; }
@@ -38,7 +39,7 @@
   .prog i { position: absolute; left: 0; top: -1px; height: 3px; background: var(--tinta); }
   .prog[hidden] { display: none; }
 
-  .momentos { flex: 1; min-width: 420px; }
+  .momentos { flex: 1; min-width: min(420px, 100%); }
   .momentos ol { list-style: none; padding: 0; margin: 0; columns: 2 340px; column-gap: 28px; }
   .momentos li { break-inside: avoid; }
   .momentos button { display: block; width: 100%; text-align: left; font: inherit; color: inherit;
@@ -63,7 +64,7 @@
 
   .galeria { display: grid; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr)); gap: 34px 26px; }
   .lam { text-align: center; }
-  .lam .marco canvas { display: block; width: 248px; height: 372px; }
+  .lam .marco canvas { display: block; width: 248px; max-width: 100%; height: auto; aspect-ratio: 2 / 3; }
   .lam .n { margin-top: 12px; font-variant: small-caps; letter-spacing: .18em; color: var(--tenue); font-size: 12px; }
   .lam .t { font-style: italic; font-size: 16px; }
   .lam .d { font-size: 13px; color: var(--tenue); font-style: italic; margin-top: 2px; }

@@ -139,7 +139,7 @@ const VISOR_CSS = `
            align-items: center; justify-content: center; cursor: zoom-out; }
   .visor[hidden] { display: none; }
   .visor .hoja { background: var(--papel); padding: 18px 18px 12px; text-align: center; cursor: default;
-                 box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
+                 max-width: 100%; box-sizing: border-box; box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
   .visor canvas { display: block; height: min(80vh, 1116px); width: auto; aspect-ratio: 2 / 3; }
   .visor .n { margin-top: 10px; font-variant: small-caps; letter-spacing: .18em; color: var(--tenue); font-size: 12px; }
   .visor .t { font-style: italic; font-size: 17px; }
