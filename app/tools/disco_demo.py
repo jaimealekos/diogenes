@@ -6,7 +6,7 @@ fotos con EXIF y una entrevista solo en audio. Así la transcripción y la búsq
 visual trabajan sobre contenido real sin usar datos de nadie.
 
 Uso, desde la raíz del repositorio:
-    runtime\\python.exe -I img\\disco_demo.py <carpeta>
+    runtime\\python.exe -I tools\\disco_demo.py <carpeta>
 
 Exige bin\\ffmpeg.exe (lo descarga Diogenes al arrancar) y una voz es-ES de Windows.
 """

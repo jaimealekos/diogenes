@@ -1,11 +1,11 @@
-"""Cataloga el disco de ejemplo (img/disco_demo.py) con los trabajos reales de Diogenes.
+"""Cataloga el disco de ejemplo (tools/disco_demo.py) con los trabajos reales de Diogenes.
 
 Monta cada disco de ejemplo como unidad virtual (subst), lo da de alta en una
 carpeta de datos aparte y ejecuta escaneo, transcripción y huellas visuales.
 No toca el catálogo del usuario: todo va a la carpeta indicada en --data.
 
 Uso, desde la raíz del repositorio:
-    runtime\\python.exe -I img\\catalogo_demo.py <carpeta-del-disco-demo> <carpeta-de-datos>
+    runtime\\python.exe -I tools\\catalogo_demo.py <carpeta-del-disco-demo> <carpeta-de-datos>
 
 Al terminar desmonta las unidades virtuales.
 """

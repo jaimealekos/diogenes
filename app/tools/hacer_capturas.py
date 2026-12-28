@@ -1,14 +1,14 @@
 """Capturas del README: la ventana real de Diogenes sobre el disco de ejemplo.
 
-Uso, desde la raíz del repositorio:
-    runtime\\python.exe -I img\\disco_demo.py <demo>
-    runtime\\python.exe -I img\\catalogo_demo.py <demo> <datos>
-    runtime\\python.exe -I img\\hacer_capturas.py <demo> <datos> [captura…]
+Uso, desde la carpeta app del repositorio:
+    runtime\\python.exe -I tools\\disco_demo.py <demo>
+    runtime\\python.exe -I tools\\catalogo_demo.py <demo> <datos>
+    runtime\\python.exe -I tools\\hacer_capturas.py <demo> <datos> [captura…]
 
 Monta los discos de ejemplo (subst) para que salgan conectados y hace cada
 captura en un proceso aparte, todas a la vez y cada una con su copia de los
 datos. La ventana se pinta sin mostrarla (WA_DontShowOnScreen). Las capturas
-van a docs/screenshots/ y el panel animado de las láminas, a img/laminas.gif.
+y el panel animado de las láminas van a docs/screenshots/.
 """
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-IMG = Path(__file__).resolve().parent
-OUT = ROOT / "docs" / "screenshots"
+TOOLS = Path(__file__).resolve().parent
+OUT = ROOT.parent / "docs" / "screenshots"
 SHOTS = ("01-biblioteca", "02-busqueda-visual", "03-transcripcion", "04-jornadas", "05-modelos", "laminas")
 SIZE = (1600, 960)
 SCALE = "1.25"          # 2000 px de ancho: el texto se lee al ampliar la captura
@@ -42,7 +42,7 @@ GIF_WIDTH = 300
 
 
 def main(demo: Path, data: Path, shots: tuple[str, ...]) -> int:
-    sys.path[:0] = [str(ROOT / "app"), str(IMG)]
+    sys.path[:0] = [str(ROOT / "app"), str(TOOLS)]
     from catalogo_demo import LETTERS, mount, unmount
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -226,7 +226,7 @@ def laminas(stage: Stage) -> None:
     small = [f.resize((GIF_WIDTH, f.height * GIF_WIDTH // f.width), Image.LANCZOS) for f in frames]
     palette = gif_palette(small)
     out = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in small]
-    out[0].save(IMG / "laminas.gif", save_all=True, append_images=out[1:], duration=1000 // GIF_FPS, loop=0,
+    out[0].save(OUT / "laminas.gif", save_all=True, append_images=out[1:], duration=1000 // GIF_FPS, loop=0,
                 optimize=True)
 
 

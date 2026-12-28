@@ -1,4 +1,4 @@
-# Compila Diogenes.exe (el lanzador). Uso: powershell -ExecutionPolicy Bypass -File tools\compilar.ps1
+# Compila Diogenes.exe (el lanzador). Uso, desde la carpeta app: powershell -ExecutionPolicy Bypass -File tools\compilar.ps1
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root

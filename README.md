@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/jaimealekos/diogenes/releases/latest"><img alt="Versión" src="https://img.shields.io/github/v/release/jaimealekos/diogenes"></a>
+  <a href="docs/CHANGELOG.md"><img alt="Versión" src="https://img.shields.io/github/v/release/jaimealekos/diogenes"></a>
   <a href="LICENSE"><img alt="Licencia: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
   <img alt="Plataforma: Windows" src="https://img.shields.io/badge/platform-Windows-lightgrey">
   <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776ab">
@@ -75,7 +75,7 @@
 | **Jornadas de rodaje** | **Permisos para modelos** |
 | ![Jornadas de rodaje](docs/screenshots/04-jornadas.png) | ![Permisos para modelos](docs/screenshots/05-modelos.png) |
 
-Las capturas son de un disco de ejemplo generado con `img/disco_demo.py` (vídeos y fotos hechos a partir de las láminas, narración con la voz de Windows), catalogado con los trabajos reales del programa.
+Las capturas son de un disco de ejemplo generado con `app/tools/disco_demo.py` (vídeos y fotos hechos a partir de las láminas, narración con la voz de Windows), catalogado con los trabajos reales del programa.
 
 ## Acceso para modelos (MCP)
 
@@ -174,6 +174,8 @@ data\           catalog.db, thumbs.db, vectors.db, passages.db, settings.json, b
 
 ## Desarrollo
 
+El programa entero está en `app/`; las órdenes se lanzan desde esa carpeta.
+
 ```
 runtime\python.exe -I -m unittest discover -s app\tests -t app
 powershell -ExecutionPolicy Bypass -File tools\compilar.ps1
@@ -181,14 +183,14 @@ runtime\python.exe -I tools\icono.py
 runtime\python.exe -I tools\letrero.py
 ```
 
-Pruebas sin red. `compilar.ps1` compila el lanzador (`launcher\Launcher.cs`, csc de .NET Framework) con el icono de `skins\libro\logo\diogenes.ico`, que genera `icono.py`. `letrero.py` genera el letrero animado de este documento. Capturas: `img\disco_demo.py`, `img\catalogo_demo.py` e `img\hacer_capturas.py`, en ese orden.
+Pruebas sin red. `compilar.ps1` compila el lanzador (`launcher\Launcher.cs`, csc de .NET Framework) con el icono de `skins\libro\logo\diogenes.ico`, que genera `icono.py`. `letrero.py` genera el letrero animado de este documento. Capturas: `tools\disco_demo.py`, `tools\catalogo_demo.py` y `tools\hacer_capturas.py`, en ese orden.
 
 ## Láminas
 
-[![Panel de la lámina](img/laminas.gif)](https://jaimealekos.github.io/diogenes/)
+[![Panel de la lámina](docs/screenshots/laminas.gif)](https://jaimealekos.github.io/diogenes/)
 
 El panel izquierdo muestra una de diecisiete láminas grabadas según lo que hace el programa: reposo, escaneo, transcripción, búsqueda, copias de discos, fallos, espera de un disco. Las láminas son fijas; el movimiento (llama del farol, agua, viento, respiración, la sombra de un reloj de sol que marca la hora real) se dibuja encima en cada fotograma. Los trabajos con avance imprimen la lámina de arriba abajo. Guion completo, láminas y movimiento en [jaimealekos.github.io/diogenes](https://jaimealekos.github.io/diogenes/).
 
 ## Licencia
 
-MIT. Ver [LICENSE](LICENSE). Componentes de terceros en [AVISOS.md](AVISOS.md).
+MIT. Ver [LICENSE](LICENSE). Componentes de terceros en [AVISOS.md](app/AVISOS.md).

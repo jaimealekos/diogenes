@@ -81,7 +81,7 @@ class AboutDialog(QDialog):
         col.addWidget(self._text("Jaime Alekos Miralles", 2, "bold"))
         col.addWidget(self._text("Idea, diseño y dirección", 2))
         col.addSpacing(sk.px("space-4"))
-        link = self._text(f'<a href="{REPOSITORIO}" style="color:{sk.hex("accent-text")}">{REPOSITORIO}</a>', 2)
+        link = self._text(f'<a href="{REPOSITORIO}#readme" style="color:{sk.hex("accent-text")}">{REPOSITORIO}</a>', 2)
         link.setOpenExternalLinks(True)
         link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         col.addWidget(link)

@@ -1,6 +1,6 @@
 """Genera docs/assets/wordmark.svg y wordmark-dark.svg: el retrato animado y el nombre, para el README.
 
-Uso, desde la raíz del proyecto:  runtime\\python.exe -I tools\\letrero.py
+Uso, desde la carpeta app:  runtime\\python.exe -I tools\\letrero.py
 El SVG no depende de ningún fichero: lleva dentro los fotogramas del programa (skins/libro/logo) y el nombre
 en trazos (skins/libro/titulo.svg).
 """
@@ -14,7 +14,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIN = ROOT / "skins" / "libro"
-OUT = ROOT / "docs" / "assets"
+OUT = ROOT.parent / "docs" / "assets"
 COLORS = {"wordmark.svg": "#14181f", "wordmark-dark.svg": "#f2f0ea"}
 FRAMES, COLUMNS = 30, 6            # hoja de fotogramas del programa (app/diogenes/gui/logo.py)
 CELL = 176                         # píxeles de cada fotograma: el doble de lo que mide en el README

@@ -1,6 +1,6 @@
 """Genera skins/libro/logo/diogenes.ico, el icono del programa y del lanzador, con el retrato del logotipo.
 
-Uso, desde la raíz del proyecto:  runtime\\python.exe -I tools\\icono.py
+Uso, desde la carpeta app:  runtime\\python.exe -I tools\\icono.py
 Después hay que recompilar Diogenes.exe (tools/compilar.ps1) para que el lanzador lo lleve dentro.
 """
 import sys
