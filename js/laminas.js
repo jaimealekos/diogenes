@@ -120,7 +120,7 @@ const GUION = [
   { id: "esperando", momento: "Esperando a que vuelva un disco", lam: "L12", estado: "Esperando un disco",
     pie: "Esperando a que vuelva RODAJE-ATENAS", porque: "Espera sentado en el camino." },
   { id: "equipaje", momento: "Descarga de componentes, copia del catálogo, copia de un disco incompleta", lam: "L13",
-    estado: "Preparando el equipaje", pie: "descargando modelo de Whisper large-v3", progreso: true,
+    estado: "Descargando", pie: "descargando modelo de Whisper large-v3", progreso: true,
     porque: "Guarda sus pocas cosas en la alforja." },
   { id: "jornadas", momento: "Pestaña de jornadas", lam: "L14", estado: "Jornadas", pie: "Los días de rodaje",
     porque: "El reloj de sol marca la hora real del equipo." },
